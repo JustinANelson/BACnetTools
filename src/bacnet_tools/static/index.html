@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  const s = localStorage.getItem("color-scheme");
+  if (s === "light" || s === "dark") {
+    document.querySelector('meta[name="color-scheme"]').content = s;
+  }
+} catch {}
+</script>
+<title>BACnetTools Live Monitor</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">BT</span>
+    <div>
+      <h1>BACnetTools Field Workbench</h1>
+      <div class="brand-sub">DDC Startup, Checkout &amp; Troubleshooting</div>
+    </div>
+    <span id="proto-badge" class="badge">Idle</span>
+  </div>
+  <div class="kpis">
+    <div class="stat"><b id="s-frames">0</b><span>frames</span></div>
+    <div class="stat"><b id="s-fps">0</b><span>frames/s</span></div>
+    <div class="stat"><b id="s-util">0%</b><span id="s-util-lbl">bus util (10 s)</span></div>
+    <div class="stat" id="s-crc-box"><b id="s-crc">0</b><span id="s-crc-lbl">CRC errors</span></div>
+    <div class="stat" id="s-noise-box"><b id="s-noise">0</b><span>noise bytes</span></div>
+    <div class="stat"><b id="s-nodes">0</b><span id="s-nodes-lbl">nodes</span></div>
+  </div>
+  <div class="top-actions">
+    <label class="safe-toggle" title="Block all Override, Release, and Out-of-Service writes">
+      <input type="checkbox" id="safe-mode"> Read-Only Safe Mode
+    </label>
+    <div id="status" class="status-pill">connecting...</div>
+    <button type="button" id="theme-toggle" class="btn-icon" title="Toggle light/dark theme" aria-label="Toggle light or dark theme">&#9680;</button>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="sidebar" aria-label="Workbench views">
+    <button type="button" class="nav-btn" data-view="explorer" aria-current="page">Discover &amp; Points</button>
+    <button type="button" class="nav-btn" data-view="monitor">Live Traffic &amp; Health</button>
+    <button type="button" class="nav-btn" data-view="analyzer">Capture Analyzer</button>
+    <button type="button" class="nav-btn" data-view="tools">Tools &amp; Diagnostics</button>
+    <div class="sidebar-foot">
+      <button type="button" id="open-session-dlg" class="btn-primary">Start / Switch Session</button>
+      <button type="button" id="stop-session-btn" class="btn-subtle" disabled>Stop Session</button>
+    </div>
+  </nav>
+
+  <main class="workspace">
+    <!-- VIEW 1 (DEFAULT): DISCOVER & POINTS -->
+    <section id="view-explorer" class="view">
+      <div class="card pad">
+        <div class="row-between">
+          <div class="row-gap">
+            <select id="exp-transport" title="Discovery transport">
+              <option value="ip" selected>BACnet/IP</option>
+              <option value="mstp">MS/TP Active Bus</option>
+            </select>
+            <button type="button" id="exp-discover-btn" class="btn-primary">Scan Network</button>
+            <input type="text" id="exp-ip" placeholder="Controller IP (or MAC for MS/TP)" style="width:220px" list="recent-targets">
+            <datalist id="recent-targets"></datalist>
+            <button type="button" id="exp-walk-btn">Load Points</button>
+            <button type="button" id="exp-csv-btn">Export CSV</button>
+            <button type="button" id="exp-snap-btn" title="Save baseline setpoint snapshot">Save Snapshot</button>
+            <button type="button" id="exp-diff-btn" title="Compare live controller against saved snapshot">Diff Snapshot</button>
+          </div>
+          <span id="exp-msg" class="muted">Click Scan to find controllers on the network.</span>
+        </div>
+        <div class="net-strip">
+          <span class="muted">This PC IP:</span>
+          <div id="exp-local-ips" class="row-gap"></div>
+          <button type="button" id="exp-net-refresh" title="Refresh local IP addresses">Refresh IP</button>
+        </div>
+        <details class="adv-box" style="margin-top:8px">
+          <summary>Advanced Network Options (Port, BBMD, Instance Range, Routers, BDT/FDT)</summary>
+          <div class="row-gap" style="margin-top:8px">
+            <label>Broadcast <input type="text" id="exp-bcast" value="255.255.255.255" style="width:130px"></label>
+            <label>Scan Port <input type="number" id="exp-port" value="47808" class="inp-sm"></label>
+            <label>Target Port <input type="number" id="exp-uport" value="47808" class="inp-sm"></label>
+            <label>BBMD <input type="text" id="exp-bbmd" placeholder="ip:47808" style="width:115px"></label>
+            <label>Low <input type="number" id="exp-low" placeholder="any" style="width:72px"></label>
+            <label>High <input type="number" id="exp-high" placeholder="any" style="width:72px"></label>
+            <label>DNET <input type="number" id="exp-dnet" placeholder="opt" style="width:64px"></label>
+            <label>DADR <input type="text" id="exp-dadr" placeholder="opt" style="width:64px"></label>
+            <button type="button" id="exp-routers-btn">Discover Routers</button>
+            <button type="button" id="exp-bdt-btn">BDT</button>
+            <button type="button" id="exp-fdt-btn">FDT</button>
+          </div>
+        </details>
+      </div>
+
+      <div class="browser-grid">
+        <section class="card pad">
+          <div class="card-sub">Controllers &amp; Points</div>
+          <div id="exp-devices" class="tree-list"></div>
+          <input type="text" id="exp-obj-filter" placeholder="Search points (e.g. Zone, Damper, AI)..." style="margin:8px 0">
+          <div id="exp-tree" class="scroll tree-list"><div class="empty">Select a controller or enter an IP and click Load Points.</div></div>
+        </section>
+
+        <section class="card pad">
+          <div class="row-between">
+            <div>
+              <strong id="insp-title">Select a Point</strong>
+              <div id="insp-flags" class="row-gap" style="margin-top:4px"></div>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="insp-oos-btn" disabled>Out of Service</button>
+              <button type="button" id="insp-watch-btn" class="btn-primary" disabled>+ Watch</button>
+            </div>
+          </div>
+
+          <div class="hero-val-box" style="margin-top:10px">
+            <span class="muted">Present Value</span>
+            <div id="insp-big-val" class="hero-val">-</div>
+          </div>
+
+          <div class="row-gap" style="margin:10px 0">
+            <input type="text" id="insp-wval" placeholder="New value (e.g. 72.5)" style="width:150px">
+            <select id="insp-prio" title="BACnet Priority">
+              <option value="8" selected>Priority 8 (Manual Operator)</option>
+              <option value="1">Priority 1 (Life Safety)</option>
+              <option value="5">Priority 5 (Critical Equip)</option>
+              <option value="10">Priority 10 (Available)</option>
+              <option value="16">Priority 16 (Default)</option>
+            </select>
+            <button type="button" id="insp-write-btn" class="btn-primary" disabled>Override</button>
+            <button type="button" id="insp-rel-btn" disabled>Release to Auto</button>
+          </div>
+
+          <details class="adv-box" open>
+            <summary>All Properties &amp; 16-Level Priority Array</summary>
+            <div class="two-col" style="margin-top:8px">
+              <div id="insp-props" class="table-wrapper" style="max-height:220px">
+                <div class="empty">Select a point to view its properties.</div>
+              </div>
+              <div id="insp-prio-grid" class="prio-grid"></div>
+            </div>
+          </details>
+          <pre id="exp-output" class="code-out" style="margin-top:8px;max-height:110px">Ready.</pre>
+        </section>
+      </div>
+
+      <section class="card pad">
+        <div class="row-between" style="margin-bottom:8px">
+          <div class="card-sub" style="margin:0">Live Watchlist &amp; Trends</div>
+          <div class="row-gap">
+            <label>Auto-Poll
+              <select id="watch-interval">
+                <option value="0" selected>Off</option>
+                <option value="2000">2 s</option>
+                <option value="5000">5 s</option>
+              </select>
+            </label>
+            <button type="button" id="watch-poll-btn">Poll Now</button>
+            <button type="button" id="watch-csv-btn">Export CSV</button>
+          </div>
+        </div>
+        <div id="watchlist-box" class="table-wrapper">
+          <div class="empty">Click "+ Watch" on any point to monitor it live with trend sparklines.</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- VIEW 2: LIVE TRAFFIC & HEALTH -->
+    <section id="view-monitor" class="view" hidden>
+      <div class="toolbar">
+        <div class="chip-group" role="group" aria-label="Quick traffic filters">
+          <button type="button" class="chip active" data-chip="all">All</button>
+          <button type="button" class="chip" data-chip="errors">Errors Only</button>
+          <button type="button" class="chip" data-chip="rw">Reads / Writes</button>
+          <button type="button" class="chip" data-chip="disc">Who-Is / I-Am</button>
+        </div>
+        <label id="quiet-wrap"><input type="checkbox" id="hide-quiet" checked> Hide token / PFM</label>
+        <input type="checkbox" id="only-bad" hidden>
+        <label><span id="addr-lbl">MAC</span> <input type="text" id="mac" placeholder="any" class="inp-sm"></label>
+        <input type="text" id="text" placeholder="Filter text (e.g. ReadProperty)">
+        <button type="button" id="pause">Pause</button>
+        <button type="button" id="clear">Clear</button>
+        <button type="button" id="health-btn" class="btn-primary">Check Health</button>
+        <a class="btn" href="/api/export.pcap">Download .pcap</a>
+        <a class="btn" href="/api/report.html" target="_blank" rel="noopener">HTML Report</a>
+        <span id="shown" class="muted"></span>
+      </div>
+      <div id="health-panel" class="health-banner" hidden>
+        <div class="row-between">
+          <div class="row-gap">
+            <span id="health-badge" class="pill ok">HEALTHY</span>
+            <strong>Live Trunk / Network Health</strong>
+          </div>
+          <button type="button" id="health-close">Close</button>
+        </div>
+        <div id="health-body" style="margin-top:6px"></div>
+      </div>
+      <div class="monitor-grid">
+        <section class="card">
+          <div class="card-head"><h2>Traffic Stream</h2></div>
+          <div class="table-wrapper scroll" id="scroller" tabindex="0" role="region" aria-label="Live BACnet traffic table">
+            <table id="frames">
+              <thead><tr><th>#</th><th>Time (s)</th><th>Src</th><th>Dst</th><th>Type</th><th>Decoded</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+        <aside class="side-stack">
+          <section class="card">
+            <div class="card-head"><h2>Packet Inspector</h2></div>
+            <div id="detail" class="scroll pad"><div class="empty">Click a row to inspect NPDU, APDU, BVLC, and raw hex bytes.</div></div>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2 id="nodes-title">Nodes</h2></div>
+            <div class="table-wrapper scroll" tabindex="0" role="region" aria-label="Discovered nodes">
+              <table id="nodes">
+                <thead><tr><th id="th-node">MAC</th><th>Frames</th><th>Data</th><th>Device</th><th>Vendor</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2>Services</h2></div>
+            <div class="scroll" id="services"></div>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 3: CAPTURE ANALYZER -->
+    <section id="view-analyzer" class="view" hidden>
+      <div class="analyzer-top">
+        <div id="dropzone" class="dropzone" tabindex="0">
+          <div><strong>Drop a Wireshark .pcap or .pcapng file here</strong> (auto-detects MS/TP &amp; BACnet/IP)</div>
+          <div class="row-gap">
+            <input type="file" id="pcap-file" accept=".pcap,.pcapng,.cap">
+            <label>MS/TP Baud
+              <select id="an-baud" class="inp-sm">
+                <option value="4800">4800</option>
+                <option value="9600">9600</option>
+                <option value="19200">19200</option>
+                <option value="38400" selected>38400</option>
+                <option value="76800">76800</option>
+                <option value="115200">115200</option>
+              </select>
+            </label>
+            <button type="button" id="upload-btn" class="btn-primary">Analyze File</button>
+          </div>
+        </div>
+        <div class="card pad">
+          <div class="card-sub">Practice &amp; Demo Scenarios (No Hardware Required)</div>
+          <div class="row-gap">
+            <button type="button" class="scn-btn" data-scn="siemens-only">MS/TP: Healthy</button>
+            <button type="button" class="scn-btn" data-scn="mixed-vendor">MS/TP: Mixed-Vendor Faults</button>
+            <button type="button" class="scn-btn" data-scn="bip-clean">BACnet/IP: Healthy</button>
+            <button type="button" class="scn-btn" data-scn="bip-broadcast-storm">BACnet/IP: Broadcast Storm</button>
+            <button type="button" class="scn-btn" data-scn="bip-bbmd-trouble">BACnet/IP: BBMD Trouble</button>
+          </div>
+        </div>
+      </div>
+      <div id="an-results" class="an-results" hidden>
+        <div class="row-between">
+          <div class="row-gap">
+            <span id="an-health-pill" class="pill ok">HEALTHY</span>
+            <h2 id="an-title" style="margin:0">Analysis Results</h2>
+          </div>
+          <div class="row-gap">
+            <a class="btn btn-primary" href="/api/report.html" target="_blank" rel="noopener">Open Full HTML Report</a>
+            <button type="button" id="an-json-btn">Download JSON</button>
+          </div>
+        </div>
+        <div id="an-kpis" class="kpis-grid"></div>
+        <div class="card pad"><div class="card-sub">Timeline</div><div id="an-chart"></div></div>
+        <div class="card pad"><div class="card-sub">Diagnostic Findings</div><div id="an-findings"></div></div>
+        <div class="two-col">
+          <div class="card pad"><div class="card-sub">Vendor / Group Summary</div><div id="an-groups" class="table-wrapper"></div></div>
+          <div class="card pad"><div class="card-sub">Device Inventory (I-Am)</div><div id="an-devices" class="table-wrapper"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: TOOLS & DIAGNOSTICS (SYSTEM DOCTOR + AUTO-BAUD + VIRTUAL CONTROLLER) -->
+    <section id="view-tools" class="view" hidden>
+      <div class="two-col">
+        <div class="card pad">
+          <div class="row-between" style="margin-bottom:8px">
+            <div class="card-sub" style="margin:0">RS-485 COM Port &amp; Auto-Baud</div>
+            <button type="button" id="ports-refresh">Refresh Ports</button>
+          </div>
+          <div class="row-gap">
+            <label>COM Port
+              <select id="tool-port" style="min-width:160px"><option value="">(none detected)</option></select>
+            </label>
+            <button type="button" id="tool-autobaud" class="btn-primary">Auto-Detect Baud</button>
+          </div>
+          <pre id="tool-autobaud-out" class="code-out" style="margin-top:8px;max-height:130px">Select a USB-RS485 COM port to detect trunk baud rate.</pre>
+        </div>
+
+        <div class="card pad">
+          <div class="row-between" style="margin-bottom:8px">
+            <div class="card-sub" style="margin:0">System &amp; Non-Admin Preflight</div>
+            <button type="button" id="doc-refresh">Re-run Checks</button>
+          </div>
+          <div id="doc-cards" class="kpis-grid"></div>
+          <ul id="doc-recs" class="recs-list" style="margin-top:10px"></ul>
+        </div>
+      </div>
+
+      <div id="dev-empty" class="card pad">
+        <strong>Virtual Bench Controller (Optional)</strong>
+        <p class="muted" style="margin:6px 0 0">Need to simulate a controller on the bus or LAN? Click "Start / Switch Session" and choose Virtual LAN or Virtual MS/TP Bus.</p>
+      </div>
+      <div id="dev-card" class="two-col" hidden>
+        <div class="card pad">
+          <div class="row-between">
+            <div>
+              <strong id="dev-badge">Device</strong>
+              <div id="dev-meta" class="muted"></div>
+            </div>
+            <button type="button" id="open-add-pt" class="btn-primary">+ Add Point</button>
+          </div>
+          <div class="table-wrapper" style="margin-top:10px">
+            <table id="points">
+              <thead><tr><th>Point</th><th>Name</th><th>Value</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card pad">
+          <div class="card-sub">Virtual Controller Bus / LAN Test</div>
+          <div class="row-gap" style="margin-bottom:10px">
+            <button type="button" id="btn-whois" class="btn-primary">Send Who-Is</button>
+            <span id="dev-msg" class="muted"></span>
+          </div>
+          <div class="form-grid">
+            <label>Dst (MAC or IP) <input type="text" id="rw-dst" placeholder="10 or 10.0.0.11"></label>
+            <label>Type
+              <select id="rw-type">
+                <option value="analog-input">AI</option><option value="analog-output">AO</option><option value="analog-value">AV</option>
+                <option value="binary-input">BI</option><option value="binary-output">BO</option><option value="binary-value">BV</option>
+                <option value="multi-state-value">MSV</option><option value="device">Device</option>
+              </select>
+            </label>
+            <label>Instance <input type="number" id="rw-inst" min="0" value="1"></label>
+            <label>Prop ID <input type="number" id="rw-prop" min="0" value="85"></label>
+            <label>Write Value <input type="text" id="rw-val" placeholder="Value"></label>
+          </div>
+          <div class="row-gap" style="margin:10px 0">
+            <button type="button" id="btn-read" class="btn-primary">Read</button>
+            <button type="button" id="btn-write">Write</button>
+          </div>
+          <div class="card-sub">Responses</div>
+          <div id="dev-resps" class="mono-log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- SESSION LAUNCHER MODAL -->
+<dialog id="session-dlg" closedby="any" aria-labelledby="session-dlg-title">
+  <h2 id="session-dlg-title">Start Live Session</h2>
+  <form method="dialog" id="session-form" class="dlg-form">
+    <label>Mode
+      <select id="sess-mode">
+        <option value="bip-virtual">BACnet/IP Virtual LAN (Simulated Peers, No Hardware)</option>
+        <option value="mstp-virtual">BACnet MS/TP Virtual Bus (Simulated Peers, No Hardware)</option>
+        <option value="bip-udp">BACnet/IP Live UDP Listener</option>
+        <option value="mstp-serial">BACnet MS/TP Live Serial (COM Port)</option>
+      </select>
+    </label>
+    <div class="form-grid">
+      <label>Serial Port
+        <select id="sess-port"><option value="">(no COM ports)</option></select>
+      </label>
+      <label>MS/TP Baud
+        <select id="sess-baud">
+          <option value="4800">4800</option>
+          <option value="9600">9600</option>
+          <option value="19200">19200</option>
+          <option value="38400" selected>38400</option>
+          <option value="76800">76800</option>
+          <option value="115200">115200</option>
+        </select>
+      </label>
+      <label>MS/TP MAC <input type="number" id="sess-mac" value="120" min="0" max="127"></label>
+      <label>UDP Bind IP <input type="text" id="sess-bind" value="0.0.0.0"></label>
+      <label>UDP Port <input type="number" id="sess-uport" value="47808"></label>
+      <label>Device Instance <input type="number" id="sess-inst" value="9100"></label>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" id="sess-cancel">Cancel</button>
+      <button type="submit" class="btn-primary">Start Session</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ADD POINT MODAL -->
+<dialog id="point-dlg" closedby="any" aria-labelledby="point-dlg-title">
+  <h2 id="point-dlg-title">Add Virtual Point</h2>
+  <form method="dialog" id="point-form" class="dlg-form">
+    <div class="form-grid">
+      <label>Object Type
+        <select id="pt-type">
+          <option value="analog-input">Analog Input</option>
+          <option value="analog-output">Analog Output</option>
+          <option value="analog-value">Analog Value</option>
+          <option value="binary-input">Binary Input</option>
+          <option value="binary-output">Binary Output</option>
+          <option value="binary-value">Binary Value</option>
+          <option value="multi-state-value">Multi-State Value</option>
+        </select>
+      </label>
+      <label>Instance <input type="number" id="pt-inst" value="10" min="0"></label>
+      <label>Name <input type="text" id="pt-name" value="Custom_Point"></label>
+      <label>Initial Value <input type="text" id="pt-val" value="72.0"></label>
+    </div>
+    <label><input type="checkbox" id="pt-writable" checked> Writable</label>
+    <div class="dlg-actions">
+      <button type="button" id="pt-cancel">Cancel</button>
+      <button type="submit" class="btn-primary">Create Point</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- LIFE-SAFETY OVERRIDE CONFIRMATION DIALOG -->
+<dialog id="confirm-dlg" aria-labelledby="confirm-dlg-title">
+  <h2 id="confirm-dlg-title">Confirm Life-Safety Priority Override</h2>
+  <p id="confirm-dlg-msg" class="muted"></p>
+  <div class="dlg-actions">
+    <button type="button" id="confirm-cancel">Cancel</button>
+    <button type="button" id="confirm-ok" class="btn-danger">Confirm Override</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,553 @@
+"""Local Engineering Workbench web server for BACnet MS/TP and BACnet/IP (stdlib only).
+
+Binds to 127.0.0.1 by default; the API exposes raw bus/network data, so only widen --host deliberately.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import bacnet
+from .bip.analysis import BipAnalysisConfig, analyze_bip
+from .bip.bvlc import DEFAULT_BIP_PORT
+from .bip.client import (
+    discover_routers,
+    discover_with_meta,
+    inspect_object,
+    read_bdt,
+    read_fdt,
+    read_property,
+    snapshot_controller,
+    subscribe_cov,
+    walk_device,
+    write_property,
+)
+from .bip.live import BipDeviceController, BipLiveSession, udp_source, virtual_lan_source
+from .bip.scenarios import BIP_SCENARIOS
+from .bip.sim import simulate_bip
+from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE, BacnetPoint, VirtualDevice
+from .doctor import list_network_interfaces, run_doctor
+from .html_report import render_html_report
+from .mstp.analysis import AnalysisConfig, analyze
+from .mstp.live import DeviceController, LiveSession, open_serial, serial_source, virtual_bus_source
+from .mstp.monitor import QUIET_TYPES
+from .mstp.mstp_node import MstpMasterNode, MstpNodeConfig
+from .mstp.scenarios import SCENARIOS as MSTP_SCENARIOS
+from .mstp.serial_io import detect_baud, list_serial_ports
+from .mstp.sim import simulate
+from .pcapio import parse_capture_bytes
+from .snapshot import diff_snapshots
+
+STATIC = Path(__file__).resolve().parent / "static"
+MAX_LIMIT = 5000
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+
+
+def _int_param(q: dict, name: str, default: int) -> int:
+    try:
+        return int(q.get(name, [default])[0])
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_obj_type(val) -> int:
+    if isinstance(val, int):
+        return val
+    s = str(val).strip().lower()
+    if s.isdigit():
+        return int(s)
+    if s in OBJECT_TYPE_BY_NAME:
+        return OBJECT_TYPE_BY_NAME[s]
+    raise ValueError(f"unknown object type: {val}")
+
+
+def _parse_dadr(spec: str | None) -> bytes:
+    if not spec:
+        return b""
+    s = str(spec).strip()
+    if s.isdigit():
+        return bytes([int(s)])
+    return bytes.fromhex(s.replace(":", "").replace("-", ""))
+
+
+class WorkbenchManager:
+    """Holds the active live session (if any) and last offline/scenario analysis."""
+
+    def __init__(self, initial_session=None):
+        self._lock = threading.Lock()
+        self.session = initial_session
+        self._owns_session = False
+        self.last_analysis: dict | None = None
+
+    def get_session(self):
+        with self._lock:
+            return self.session
+
+    def start_session(self, params: dict) -> dict:
+        mode = str(params.get("mode") or "bip-virtual")
+        baud = int(params.get("baud") or 38400)
+        mac = int(params.get("mac") or 120)
+        instance = int(params.get("instance") or (9000 + mac if mode.startswith("mstp") else 9100))
+        name = str(params.get("name") or f"BACnet-Workbench-{instance}")
+        bind_ip = str(params.get("bind") or "0.0.0.0")
+        udp_port = int(params.get("udp_port") or DEFAULT_BIP_PORT)
+        serial_port = str(params.get("port") or "").strip()
+
+        if mode == "mstp-virtual":
+            dev = VirtualDevice(instance=instance, name=name)
+            ctrl = DeviceController(MstpMasterNode(MstpNodeConfig(ts=mac), dev))
+            sess = LiveSession(f"virtual-bus (MAC {mac})", baud, dict(bacnet.VENDOR_NAMES), device=ctrl)
+            target = virtual_bus_source(ctrl)
+        elif mode == "mstp-serial":
+            if not serial_port:
+                raise ValueError("serial port is required (e.g. COM3)")
+            ser = open_serial(serial_port, baud)
+            sess = LiveSession(f"{serial_port}", baud, dict(bacnet.VENDOR_NAMES))
+            target = serial_source(ser)
+        elif mode == "bip-virtual":
+            dev = VirtualDevice(instance=instance, name=name)
+            ctrl = BipDeviceController(dev, local_ip="127.0.0.1", local_port=udp_port)
+            sess = BipLiveSession(f"virtual-lan (Device,{instance})", dict(bacnet.VENDOR_NAMES), device=ctrl)
+            target = virtual_lan_source(ctrl)
+        elif mode == "bip-udp":
+            sess = BipLiveSession(f"udp {bind_ip}:{udp_port}", dict(bacnet.VENDOR_NAMES))
+            target = udp_source(bind_ip, udp_port)
+        else:
+            raise ValueError(f"unknown session mode: {mode}")
+
+        with self._lock:
+            old = self.session
+            owns_old = self._owns_session
+            self.session = sess
+            self._owns_session = True
+        if old is not None and owns_old:
+            old.stop()
+        sess.start(target)
+        return sess.snapshot()
+
+    def stop_session(self) -> dict:
+        with self._lock:
+            sess = self.session
+            if sess is not None and self._owns_session:
+                sess.stop()
+            self.session = None
+            self._owns_session = False
+        return {"ok": True, "active": False}
+
+
+def make_handler(session_or_mgr):
+    mgr = session_or_mgr if isinstance(session_or_mgr, WorkbenchManager) else WorkbenchManager(session_or_mgr)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "bacnet-tools"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj, code: int = 200) -> None:
+            self._send(code, json.dumps(obj).encode(), "application/json")
+
+        def _read_bytes(self) -> bytes:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            return self.rfile.read(length) if length > 0 else b""
+
+        def _read_json(self) -> dict:
+            raw = self._read_bytes()
+            return json.loads(raw.decode("utf-8")) if raw else {}
+
+        def do_GET(self):  # noqa: N802
+            url = urlparse(self.path)
+            q = parse_qs(url.query)
+            sess = mgr.get_session()
+
+            if url.path in ("/", "/index.html"):
+                self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif url.path == "/styles.css":
+                self._send(200, (STATIC / "styles.css").read_bytes(), "text/css; charset=utf-8")
+            elif url.path == "/app.js":
+                self._send(200, (STATIC / "app.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/api/doctor":
+                self._json(run_doctor())
+            elif url.path == "/api/ports":
+                self._json({"ports": list_serial_ports()})
+            elif url.path == "/api/network":
+                self._json({"interfaces": list_network_interfaces()})
+            elif url.path == "/api/state":
+                if sess is None:
+                    self._json({
+                        "active": False, "protocol": "idle", "frames": 0, "frames_per_s": 0.0,
+                        "utilization_pct": 0.0, "kbps": 0.0, "crc_errors": 0, "noise_bytes": 0,
+                        "nodes": [], "services": {}, "source": "no active session", "error": None, "finished": False,
+                    })
+                else:
+                    snap = sess.snapshot()
+                    snap["active"] = True
+                    self._json(snap)
+            elif url.path == "/api/frames":
+                if sess is None:
+                    self._json({"frames": [], "last": 0})
+                    return
+                since = _int_param(q, "since", 0)
+                limit = max(1, min(_int_param(q, "limit", 2000), MAX_LIMIT))
+                entries, last = sess.entries_since(since, limit)
+                if getattr(sess, "protocol", "mstp") == "mstp" and q.get("hide_quiet", ["0"])[0] == "1":
+                    entries = [e for e in entries if e["type_id"] not in QUIET_TYPES or not e["ok"]]
+                self._json({"frames": entries, "last": last})
+            elif url.path == "/api/export.pcap":
+                if sess is None:
+                    self._json({"error": "no active session"}, 400)
+                    return
+                fname = "bip-live.pcap" if getattr(sess, "protocol", "mstp") == "bacnet-ip" else "mstp-live.pcap"
+                self._send(200, sess.export_pcap(), "application/vnd.tcpdump.pcap",
+                           {"Content-Disposition": f'attachment; filename="{fname}"'})
+            elif url.path == "/api/analyze":
+                if sess is None:
+                    if mgr.last_analysis is not None:
+                        self._json(mgr.last_analysis)
+                    else:
+                        self._json({"error": "no frames captured yet"})
+                else:
+                    res = sess.analyze_buffered()
+                    if "error" not in res:
+                        mgr.last_analysis = res
+                    self._json(res)
+            elif url.path == "/api/report.html":
+                res = mgr.last_analysis
+                if res is None and sess is not None:
+                    buf = sess.analyze_buffered()
+                    if "error" not in buf:
+                        res = buf
+                if res is None:
+                    self._send(400, b"No analysis available yet. Run a capture or upload a pcap first.", "text/plain")
+                    return
+                html_doc = render_html_report(res).encode("utf-8")
+                self._send(200, html_doc, "text/html; charset=utf-8",
+                           {"Content-Disposition": 'inline; filename="bacnet-report.html"'})
+            else:
+                self._json({"error": "not found"}, 404)
+
+        def do_POST(self):  # noqa: N802
+            url = urlparse(self.path)
+            q = parse_qs(url.query)
+            sess = mgr.get_session()
+
+            try:
+                if url.path == "/api/analyze/upload":
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length > MAX_UPLOAD_BYTES:
+                        self._json({"error": f"upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit"}, 413)
+                        return
+                    raw = self._read_bytes()
+                    if not raw:
+                        raise ValueError("empty upload")
+                    baud = _int_param(q, "baud", 38400)
+                    label = (q.get("label", ["uploaded.pcap"])[0]) or "uploaded.pcap"
+                    cap = parse_capture_bytes(raw, path=label)
+                    if cap.protocol == "bacnet-ip":
+                        res = analyze_bip(cap.packets, BipAnalysisConfig(), label=label)
+                    else:
+                        res = analyze(cap.frames, AnalysisConfig(baud=baud), label=label)
+                    mgr.last_analysis = res
+                    self._json(res)
+                    return
+
+                body = self._read_json()
+
+                if url.path == "/api/session/start":
+                    self._json({"ok": True, "state": mgr.start_session(body)})
+                    return
+                if url.path == "/api/session/stop":
+                    self._json(mgr.stop_session())
+                    return
+                if url.path == "/api/mstp/autobaud":
+                    port = str(body.get("port") or "").strip()
+                    if not port:
+                        raise ValueError("serial port is required")
+                    sample_s = float(body.get("sample_s") or 1.0)
+                    ranked = detect_baud(port, sample_s=sample_s)
+                    best = ranked[0]["baud"] if ranked and ranked[0]["valid_frames"] > 0 else None
+                    self._json({"ok": True, "recommended": best, "results": ranked})
+                    return
+                if url.path == "/api/analyze/scenario":
+                    scn = str(body.get("scenario") or "bip-clean")
+                    dur = float(body.get("duration_s") or 30.0)
+                    seed = int(body.get("seed") or 1)
+                    if scn in MSTP_SCENARIOS:
+                        frames = simulate(MSTP_SCENARIOS[scn](seed=seed, duration_s=dur))
+                        res = analyze(frames, AnalysisConfig(), label=scn)
+                    elif scn in BIP_SCENARIOS:
+                        pkts = simulate_bip(BIP_SCENARIOS[scn](seed=seed, duration_s=dur))
+                        res = analyze_bip(pkts, BipAnalysisConfig(), label=scn)
+                    else:
+                        raise ValueError(f"unknown scenario: {scn}")
+                    mgr.last_analysis = res
+                    self._json(res)
+                    return
+
+                # BACnet/IP Explorer client endpoints
+                if url.path == "/api/ip/discover":
+                    bbmd = None
+                    if body.get("bbmd"):
+                        ip, _, p = str(body["bbmd"]).partition(":")
+                        bbmd = (ip.strip(), int(p) if p else DEFAULT_BIP_PORT)
+                    req_port = int(body["port"]) if body.get("port") not in (None, "") else DEFAULT_BIP_PORT
+                    devs, fallback = discover_with_meta(
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        port=req_port,
+                        broadcast_ip=str(body.get("broadcast") or "255.255.255.255"),
+                        target_port=int(body.get("target_port") or DEFAULT_BIP_PORT),
+                        low=int(body["low"]) if body.get("low") not in (None, "") else None,
+                        high=int(body["high"]) if body.get("high") not in (None, "") else None,
+                        timeout=float(body.get("timeout") or 2.0),
+                        bbmd=bbmd,
+                    )
+                    self._json({"ok": True, "devices": devs, "fallback_port": fallback})
+                    return
+                if url.path == "/api/ip/routers":
+                    rtrs = discover_routers(
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        broadcast_ip=str(body.get("broadcast") or "255.255.255.255"),
+                        target_port=int(body.get("target_port") or DEFAULT_BIP_PORT),
+                        timeout=float(body.get("timeout") or 2.0),
+                    )
+                    self._json({"ok": True, "routers": rtrs})
+                    return
+                if url.path == "/api/ip/inspect":
+                    res = inspect_object(
+                        str(body["target_ip"]),
+                        _parse_obj_type(body["obj_type"]),
+                        int(body["instance"]),
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json({"ok": True, "object": res})
+                    return
+                if url.path == "/api/ip/cov":
+                    res = subscribe_cov(
+                        str(body["target_ip"]),
+                        _parse_obj_type(body["obj_type"]),
+                        int(body["instance"]),
+                        confirmed=bool(body.get("confirmed", False)),
+                        lifetime_s=int(body.get("lifetime_s") or 300),
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json(res)
+                    return
+                if url.path == "/api/ip/relinquish":
+                    res = write_property(
+                        str(body["target_ip"]),
+                        _parse_obj_type(body["obj_type"]),
+                        int(body["instance"]),
+                        0,
+                        prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
+                        value_type="null",
+                        priority=int(body.get("priority") or 8),
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json(res)
+                    return
+                if url.path == "/api/ip/walk":
+                    res = walk_device(
+                        str(body["target_ip"]),
+                        device_instance=int(body["device_instance"]) if body.get("device_instance") else None,
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json({"ok": True, "device": res})
+                    return
+                if url.path == "/api/ip/snapshot":
+                    snap = snapshot_controller(
+                        str(body["target_ip"]),
+                        device_instance=int(body["device_instance"]) if body.get("device_instance") else None,
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json({"ok": True, "snapshot": snap})
+                    return
+                if url.path == "/api/snapshot/diff":
+                    changes = diff_snapshots(body["before"], body["after"])
+                    self._json({"ok": True, "changes": changes})
+                    return
+                if url.path == "/api/ip/read":
+                    res = read_property(
+                        str(body["target_ip"]),
+                        _parse_obj_type(body["obj_type"]),
+                        int(body["instance"]),
+                        int(body.get("prop_id", PROP_PRESENT_VALUE)),
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json(res)
+                    return
+                if url.path == "/api/ip/write":
+                    res = write_property(
+                        str(body["target_ip"]),
+                        _parse_obj_type(body["obj_type"]),
+                        int(body["instance"]),
+                        body["value"],
+                        prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
+                        value_type=body.get("value_type") or None,
+                        priority=int(body["priority"]) if body.get("priority") not in (None, "") else None,
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        bind_ip=str(body.get("bind") or "0.0.0.0"),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json(res)
+                    return
+                if url.path == "/api/ip/bdt":
+                    self._json({"ok": True, "entries": read_bdt(str(body["bbmd_ip"]), target_port=int(body.get("port") or DEFAULT_BIP_PORT))})
+                    return
+                if url.path == "/api/ip/fdt":
+                    self._json({"ok": True, "entries": read_fdt(str(body["bbmd_ip"]), target_port=int(body.get("port") or DEFAULT_BIP_PORT))})
+                    return
+
+                # MS/TP Direct Object Browser endpoints (uses active MS/TP DeviceController)
+                if url.path.startswith("/api/mstp/") and url.path != "/api/mstp/autobaud":
+                    if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
+                        self._json({"error": "start an active MS/TP session first (Tools -> Start / Switch Session)"}, 400)
+                        return
+                    if url.path == "/api/mstp/discover":
+                        devs = sess.device.discover_devices(timeout=float(body.get("timeout") or 1.5))
+                        self._json({"ok": True, "devices": devs})
+                        return
+                    if url.path == "/api/mstp/walk":
+                        raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
+                        dst = int(raw_dst)
+                        di = int(body["device_instance"]) if body.get("device_instance") else None
+                        dev_info = sess.device.walk_peer(dst, device_instance=di, timeout=float(body.get("timeout") or 3.0))
+                        self._json({"ok": True, "device": dev_info})
+                        return
+                    if url.path == "/api/mstp/inspect":
+                        raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
+                        dst = int(raw_dst)
+                        obj = sess.device.inspect_peer_object(
+                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]),
+                            timeout=float(body.get("timeout") or 3.0),
+                        )
+                        self._json({"ok": True, "object": obj})
+                        return
+                    if url.path == "/api/mstp/write":
+                        raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
+                        dst = int(raw_dst)
+                        res = sess.device.write_peer_property(
+                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]),
+                            int(body.get("prop_id", PROP_PRESENT_VALUE)), body["value"],
+                            value_type=body.get("value_type") or None,
+                            priority=int(body["priority"]) if body.get("priority") not in (None, "") else None,
+                            timeout=float(body.get("timeout") or 3.0),
+                        )
+                        self._json(res)
+                        return
+                    if url.path == "/api/mstp/relinquish":
+                        raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
+                        dst = int(raw_dst)
+                        res = sess.device.write_peer_property(
+                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]),
+                            int(body.get("prop_id", PROP_PRESENT_VALUE)), 0,
+                            value_type="null",
+                            priority=int(body.get("priority") or 8),
+                            timeout=float(body.get("timeout") or 3.0),
+                        )
+                        self._json(res)
+                        return
+
+                # Active Virtual Device endpoints
+                if sess is None or sess.device is None:
+                    self._json({"error": "no active BACnet device attached to this session"}, 400)
+                    return
+                is_bip = getattr(sess, "protocol", "mstp") == "bacnet-ip"
+                if url.path == "/api/device/point":
+                    otype = _parse_obj_type(body.get("obj_type"))
+                    inst = int(body["instance"])
+                    if body.get("create"):
+                        pt = BacnetPoint(
+                            otype,
+                            inst,
+                            str(body.get("name") or f"Point_{otype}_{inst}"),
+                            body.get("value", 0.0),
+                            units=int(body.get("units", 95)),
+                            writable=bool(body.get("writable", True)),
+                            description=str(body.get("description", "")),
+                        )
+                        self._json({"ok": True, "point": sess.device.add_point(pt)})
+                    else:
+                        oos = body.get("out_of_service")
+                        pt = sess.device.set_point(
+                            otype,
+                            inst,
+                            body.get("value"),
+                            out_of_service=(bool(oos) if oos is not None else None),
+                        )
+                        self._json({"ok": True, "point": pt})
+                elif url.path == "/api/device/whois":
+                    low = int(body["low"]) if body.get("low") not in (None, "") else None
+                    high = int(body["high"]) if body.get("high") not in (None, "") else None
+                    sess.device.send_who_is(low, high)
+                    self._json({"ok": True})
+                elif url.path == "/api/device/read":
+                    dst = str(body["dst"]).strip() if is_bip else int(body["dst"])
+                    otype = _parse_obj_type(body.get("obj_type"))
+                    inst = int(body["instance"])
+                    prop = int(body.get("prop_id", PROP_PRESENT_VALUE))
+                    iid = sess.device.send_read_property(dst, otype, inst, prop)
+                    self._json({"ok": True, "invoke_id": iid})
+                elif url.path == "/api/device/write":
+                    dst = str(body["dst"]).strip() if is_bip else int(body["dst"])
+                    otype = _parse_obj_type(body.get("obj_type"))
+                    inst = int(body["instance"])
+                    prop = int(body.get("prop_id", PROP_PRESENT_VALUE))
+                    val = body["value"]
+                    vtype = body.get("value_type")
+                    prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
+                    iid = sess.device.send_write_property(dst, otype, inst, prop, val, vtype, prio)
+                    self._json({"ok": True, "invoke_id": iid})
+                else:
+                    self._json({"error": "not found"}, 404)
+            except (KeyError, ValueError, TypeError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                self._json({"error": str(exc)}, 400)
+
+    return Handler
+
+
+def make_server(session, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    mgr = session if isinstance(session, WorkbenchManager) else WorkbenchManager(session)
+    srv = ThreadingHTTPServer((host, port), make_handler(mgr))
+    srv.daemon_threads = True
+    srv.workbench_mgr = mgr  # type: ignore[attr-defined]
+    return srv

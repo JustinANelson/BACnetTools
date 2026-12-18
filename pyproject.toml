@@ -1,0 +1,27 @@
+[project]
+name = "bacnet-tools"
+version = "0.2.0"
+description = "Full BACnet/IP and BACnet MS/TP tooling suite (capture, analyze, compare, monitor, and active device)."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+capture = ["pyserial>=3.5"]
+dev = ["ruff"]
+
+[project.scripts]
+bacnet-tools = "bacnet_tools.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.setuptools.package-data]
+bacnet_tools = ["static/*"]
