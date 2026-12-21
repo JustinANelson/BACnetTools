@@ -1035,12 +1035,248 @@ async function loadLocalNetwork() {
 }
 if ($("exp-net-refresh")) $("exp-net-refresh").onclick = loadLocalNetwork;
 
+// --- Server-Side Safe Mode, Override Ledger, Profiles, Topology, SSE, Compare & Siemens ---
+async function syncSafeModeFromServer() {
+  try {
+    const r = await (await fetch("/api/safe-mode")).json();
+    const cb = $("safe-mode");
+    if (!cb) return;
+    cb.checked = Boolean(r.read_only);
+    cb.disabled = Boolean(r.locked);
+    if (r.locked) cb.title = "Locked ON by server --read-only flag";
+    applySafeMode();
+  } catch {}
+}
+
+if ($("safe-mode")) {
+  $("safe-mode").addEventListener("change", async () => {
+    try {
+      const r = await postJson("/api/safe-mode", { read_only: $("safe-mode").checked });
+      if (r.error) showToast(r.error, "err");
+      await syncSafeModeFromServer();
+    } catch {}
+  });
+}
+
+async function refreshLedger() {
+  try {
+    const r = await (await fetch("/api/ledger")).json();
+    const badge = $("override-badge");
+    const relBtn = $("ledger-release-all-btn");
+    const count = r.active_count || 0;
+    if (badge) {
+      badge.textContent = `Active Overrides: ${count}`;
+      badge.className = count > 0 ? "pill warn" : "pill ok";
+    }
+    if (relBtn) relBtn.disabled = count === 0 || isSafeMode();
+  } catch {}
+}
+if ($("ledger-refresh-btn")) $("ledger-refresh-btn").onclick = refreshLedger;
+if ($("ledger-release-all-btn")) {
+  $("ledger-release-all-btn").onclick = async () => {
+    const r = await postJson("/api/ledger/release-all", {});
+    if (r.error) { showToast(r.error, "err"); return; }
+    showToast(`Released ${(r.released || []).length} override(s)${(r.failed || []).length ? `, ${(r.failed || []).length} failed` : ""}`);
+    refreshLedger();
+  };
+}
+
+async function refreshProfiles() {
+  try {
+    const r = await (await fetch("/api/profiles")).json();
+    const sel = $("prof-select");
+    if (!sel) return;
+    sel.replaceChildren();
+    sel.append(el("option", "", "(profiles)"));
+    sel.lastChild.value = "";
+    for (const p of r.profiles || []) {
+      const opt = el("option", "", p.name);
+      opt.value = p.name;
+      opt._data = p.data;
+      sel.append(opt);
+    }
+  } catch {}
+}
+if ($("prof-save-btn")) {
+  $("prof-save-btn").onclick = async () => {
+    const name = prompt("Site profile name:");
+    if (!name) return;
+    const data = {
+      target_ip: $("exp-ip").value.trim(),
+      broadcast: $("exp-bcast").value.trim(),
+      port: Number($("exp-uport").value) || 47808,
+      bbmd: $("exp-bbmd").value.trim(),
+      dnet: $("exp-dnet").value.trim(),
+      dadr: $("exp-dadr").value.trim(),
+    };
+    const r = await postJson("/api/profiles", { name, data });
+    if (r.error) showToast(r.error, "err");
+    else { showToast(`Saved profile '${name}'`); refreshProfiles(); }
+  };
+}
+if ($("prof-load-btn")) {
+  $("prof-load-btn").onclick = () => {
+    const sel = $("prof-select");
+    const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    if (!opt || !opt._data) return;
+    const d = opt._data;
+    if (d.target_ip !== undefined) $("exp-ip").value = d.target_ip;
+    if (d.broadcast) $("exp-bcast").value = d.broadcast;
+    if (d.port) $("exp-uport").value = d.port;
+    if (d.bbmd !== undefined) $("exp-bbmd").value = d.bbmd;
+    if (d.dnet !== undefined) $("exp-dnet").value = d.dnet;
+    if (d.dadr !== undefined) $("exp-dadr").value = d.dadr;
+    showToast(`Loaded profile '${opt.value}'`);
+  };
+}
+if ($("prof-del-btn")) {
+  $("prof-del-btn").onclick = async () => {
+    const name = $("prof-select") && $("prof-select").value;
+    if (!name) return;
+    await fetch("/api/profiles?name=" + encodeURIComponent(name), { method: "DELETE" });
+    showToast(`Deleted profile '${name}'`);
+    refreshProfiles();
+  };
+}
+
+if ($("exp-topo-btn")) {
+  $("exp-topo-btn").onclick = async () => {
+    const panel = $("topo-panel");
+    panel.hidden = false;
+    $("topo-svg-box").textContent = "Building topology map...";
+    try {
+      const r = await postJson("/api/ip/topology", {
+        broadcast: $("exp-bcast").value.trim() || "255.255.255.255",
+        port: Number($("exp-uport").value) || 47808,
+        timeout: 1.5,
+      });
+      if (r.error) { $("topo-svg-box").textContent = r.error; return; }
+      $("topo-svg-box").innerHTML = r.svg || "";
+      const fbox = $("topo-findings");
+      fbox.replaceChildren();
+      for (const f of (r.topology && r.topology.findings) || []) {
+        fbox.append(el("div", "pill warn", `[${f.severity}] ${f.message}`));
+      }
+    } catch (e) {
+      $("topo-svg-box").textContent = String(e);
+    }
+  };
+}
+if ($("topo-close-btn")) $("topo-close-btn").onclick = () => { $("topo-panel").hidden = true; };
+
+function renderCompareResult(data) {
+  const box = $("cmp-output");
+  box.replaceChildren();
+  if (data.error) { box.append(el("div", "empty", data.error)); return; }
+  const cmp = data.comparison || {};
+  const tbl = el("table");
+  const thead = el("thead");
+  const hr = el("tr");
+  for (const h of ["Metric", cmp.a || "Before", cmp.b || "After", "Delta"]) hr.append(el("th", "", h));
+  thead.append(hr);
+  const tb = el("tbody");
+  for (const row of cmp.overall || []) {
+    const tr = el("tr");
+    tr.append(
+      el("td", "", String(row[0])),
+      el("td", "", row[2] === null || row[2] === undefined ? "-" : String(row[2])),
+      el("td", "", row[3] === null || row[3] === undefined ? "-" : String(row[3])),
+      el("td", "", row[1] || "")
+    );
+    tb.append(tr);
+  }
+  tbl.append(thead, tb);
+  box.append(tbl);
+}
+
+if ($("cmp-run-btn")) {
+  $("cmp-run-btn").onclick = async () => {
+    const r = await postJson("/api/analyze/compare", {
+      scenario_a: $("cmp-scn-a").value,
+      scenario_b: $("cmp-scn-b").value,
+      baud: Number($("an-baud").value) || 38400,
+    });
+    renderCompareResult(r);
+  };
+}
+if ($("cmp-files-btn")) {
+  $("cmp-files-btn").onclick = async () => {
+    const fa = $("cmp-file-a").files[0], fb = $("cmp-file-b").files[0];
+    if (!fa || !fb) { showToast("Select both Before and After capture files", "err"); return; }
+    const toB64 = f => new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result).split(",")[1] || "");
+      fr.onerror = rej;
+      fr.readAsDataURL(f);
+    });
+    const r = await postJson("/api/analyze/compare", {
+      a_b64: await toB64(fa),
+      b_b64: await toB64(fb),
+      label_a: fa.name,
+      label_b: fb.name,
+      baud: Number($("an-baud").value) || 38400,
+    });
+    renderCompareResult(r);
+  };
+}
+
+if ($("si-p2-scan-btn")) {
+  $("si-p2-scan-btn").onclick = async () => {
+    const raw = $("si-p2-targets").value.trim();
+    if (!raw) return;
+    $("si-p2-out").textContent = "Scanning...";
+    const r = await postJson("/api/siemens/p2/scan", { targets: raw.split(/[\s,]+/).filter(Boolean) });
+    $("si-p2-out").textContent = JSON.stringify(r, null, 2);
+  };
+}
+if ($("si-p1-btn")) {
+  $("si-p1-btn").onclick = async () => {
+    const jsonl = $("si-p1-jsonl").value.trim();
+    if (!jsonl) return;
+    const r = await postJson("/api/siemens/p1/analyze", { jsonl });
+    $("si-p1-out").textContent = JSON.stringify(r, null, 2);
+  };
+}
+
+// Upgrade live traffic feed to Server-Sent Events with graceful polling fallback
+let sseActive = false;
+function startFrameStream() {
+  if (typeof EventSource === "undefined") {
+    setInterval(poll, 400);
+    return;
+  }
+  try {
+    const es = new EventSource("/api/frames/stream?since=" + since);
+    es.onopen = () => { sseActive = true; };
+    es.onmessage = ev => {
+      if (paused) return;
+      try {
+        const r = JSON.parse(ev.data);
+        if (r.last !== undefined) since = r.last;
+        if (Array.isArray(r.frames) && r.frames.length) renderFrames(r.frames);
+      } catch {}
+    };
+    es.onerror = () => {
+      if (!sseActive) {
+        es.close();
+        setInterval(poll, 400);
+      }
+    };
+  } catch {
+    setInterval(poll, 400);
+  }
+}
+
 loadRecentTargets();
 loadWatchlist();
 renderWatchlist();
 applySafeMode();
-setInterval(poll, 400);
+syncSafeModeFromServer();
+refreshLedger();
+refreshProfiles();
+startFrameStream();
 setInterval(refreshState, 1000);
+setInterval(refreshLedger, 3000);
 poll();
 refreshState();
 loadLocalNetwork();

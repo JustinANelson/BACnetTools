@@ -5,6 +5,35 @@ All notable changes to BACnetTools will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **Commissioning Safety & QOL**:
+  - Override Safety Ledger (`ledger.py`) with `/api/ledger`, `/api/ledger.csv`, and one-click `/api/ledger/release-all`.
+  - Server-side Read-Only Safe Mode (`--read-only` on `ui`, `mstp serve`, `ip serve`, `shell`; HTTP 403 enforcement via `/api/safe-mode`).
+  - Site Profiles persistence (`profiles.py`, `bacnet-tools profile`, `/api/profiles`).
+  - Declarative Commissioning Checklists (`checklist.py`, `checklist_runner.py`, `bacnet-tools checklist`) with HTML/CSV reporting.
+  - Continuous headless trend logger (`bacnet-tools ip log`) with CSV/JSONL output and row-based file rotation.
+  - Interactive REPL shell (`bacnet-tools shell`) with target context, override ledger, and safe mode.
+- **Protocol & Service Coverage**:
+  - Expanded ASHRAE Vendor ID Registry (`vendors.py`, 200+ vendors).
+  - `WritePropertyMultiple` (WPM) client builder/CLI and `VirtualDevice` handler.
+  - Live COV streaming (`ip cov --listen --duration`) with auto-renewal and unsubscribe on exit.
+  - `ReadRange` (`ip trend`), `GetEventInformation` / `GetAlarmSummary` (`ip alarms`), `AcknowledgeAlarm` (`ip ack-alarm`), `ReinitializeDevice` (`ip reinit --yes`), `DeviceCommunicationControl` (`ip dcc --yes`).
+  - BBMD admin codecs and CLI (`Write-BDT`, `Delete-FDT-Entry` with `--yes` guard).
+  - Pure decoders for `COVNotification`, `ReadRangeAck`, `EventSummary`, `Schedule`, and `Calendar`.
+  - MS/TP CLI object-browser parity (`mstp scan`, `mstp points`, `mstp get`, `mstp set`, `mstp release`).
+- **Diagnostics & Web UI Upgrades**:
+  - Network Topology builder & BBMD auditor (`topology.py`, `ip topology`, `/api/ip/topology`) with Mermaid and inline SVG output.
+  - Deep findings: MS/TP `max-master-waste` and BACnet/IP `who-is-storm`.
+  - Server-Sent Events (`/api/frames/stream`) with graceful polling fallback.
+  - Before/After Capture Compare in Capture Analyzer (`/api/analyze/compare`).
+  - Siemens APOGEE P1/P2 analyzer and port scanner panel in Tools & Diagnostics (`/api/siemens/*`).
+- **Packaging, CI & Reliability**:
+  - Portable single-file zipapp builder (`scripts/build_zipapp.py` -> `dist/bacnet-tools.pyz`).
+  - Tag-triggered GitHub Release & PyPI publish workflow (`.github/workflows/release.yml`).
+  - De-flaked `test_mstp_sync_browser_and_web_api`.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

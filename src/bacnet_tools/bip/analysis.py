@@ -137,6 +137,7 @@ def analyze_bip(
     # device inventory: instance -> list of info dicts with source ip/port
     inv_by_instance: dict[int, list[dict]] = defaultdict(list)
     ip_device_meta: dict[str, tuple[int, int]] = {}  # ip -> (instance, vendor_id)
+    who_is_by_ip: Counter[str] = Counter()
 
     bucket_ns = max(1, int(cfg.timeline_bucket_s * 1e9))
     buckets: dict[int, dict] = {}
@@ -213,7 +214,9 @@ def analyze_bip(
             svc = apdu.service_name
             service_counts[svc] += 1
             se.services[svc] += 1
-            if apdu.service == 0:  # I-Am
+            if apdu.service == 8:  # Who-Is
+                who_is_by_ip[src] += 1
+            elif apdu.service == 0:  # I-Am
                 info = bacnet.parse_i_am(apdu.body)
                 if info:
                     inst = info["instance"]
@@ -367,6 +370,7 @@ def analyze_bip(
         },
         "traffic": {
             "services": dict(service_counts.most_common()),
+            "who_is_by_ip": dict(who_is_by_ip.most_common()),
             "confirmed_requests": confirmed_reqs,
             "matched_responses": matched_resps,
             "unanswered_requests": unanswered_total,
@@ -453,5 +457,20 @@ def _findings(r: dict, dup_instances: list[int], cfg: BipAnalysisConfig) -> list
             "slow-responses",
             f"High application latency: p95={p95} ms (threshold {cfg.slow_response_ms:.0f} ms).",
         ))
+
+    who_is_counts = tr.get("who_is_by_ip", {})
+    if dur > 0:
+        offenders = [
+            (ip, cnt) for ip, cnt in who_is_counts.items()
+            if cnt >= 20 and (cnt / dur) >= 1.0
+        ]
+        if offenders:
+            top_ip, top_cnt = offenders[0]
+            out.append(_finding(
+                "warn",
+                "who-is-storm",
+                f"Excessive Who-Is broadcasts from {top_ip}: {top_cnt} requests ({top_cnt / dur:.1f}/s).",
+                [ip for ip, _ in offenders],
+            ))
 
     return out

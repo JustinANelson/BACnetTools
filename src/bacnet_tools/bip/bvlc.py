@@ -244,3 +244,26 @@ def encode_read_fdt() -> bytes:
 
 def encode_bvlc_result(code: int) -> bytes:
     return _wrap(BVLC_RESULT, int(code).to_bytes(2, "big"))
+
+
+def encode_write_bdt(entries: list[dict]) -> bytes:
+    """Encode a BVLC Write-Broadcast-Distribution-Table (0x01) message.
+
+    Each entry is {"ip": str, "port": int (default 47808), "mask": str (default "255.255.255.255")}.
+    """
+    body = bytearray()
+    for e in entries:
+        ip = _ip_bytes(str(e["ip"]))
+        port = int(e.get("port", DEFAULT_BIP_PORT))
+        mask = _ip_bytes(str(e.get("mask", "255.255.255.255")))
+        if not 1 <= port <= 65535:
+            raise ValueError(f"invalid BDT port: {port}")
+        body += ip + port.to_bytes(2, "big") + mask
+    return _wrap(WRITE_BDT, bytes(body))
+
+
+def encode_delete_fdt_entry(ip: str, port: int = DEFAULT_BIP_PORT) -> bytes:
+    """Encode a BVLC Delete-Foreign-Device-Table-Entry (0x08) message."""
+    if not 1 <= int(port) <= 65535:
+        raise ValueError(f"invalid FDT port: {port}")
+    return _wrap(DELETE_FDT_ENTRY, _ip_bytes(ip) + int(port).to_bytes(2, "big"))

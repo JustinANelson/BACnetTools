@@ -217,9 +217,10 @@ def cmd_report(args) -> int:
 def cmd_ui(args) -> int:
     from .web import make_server
 
-    srv = make_server(None, args.host, args.http_port)
+    srv = make_server(None, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
     url = f"http://{args.host}:{srv.server_address[1]}/"
-    print(f"BACnetTools Engineering Workbench on {url}  (Ctrl+C to stop)", file=sys.stderr)
+    mode_tag = " [READ-ONLY]" if getattr(args, "read_only", False) else ""
+    print(f"BACnetTools Engineering Workbench{mode_tag} on {url}  (Ctrl+C to stop)", file=sys.stderr)
     if args.open:
         import webbrowser
 
@@ -391,7 +392,7 @@ def cmd_mstp_serve(args) -> int:
     from .web import make_server
 
     session, target = _make_mstp_session(args)
-    srv = make_server(session, args.host, args.http_port)
+    srv = make_server(session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"MS/TP live monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -650,6 +651,19 @@ def cmd_ip_inspect(args) -> int:
 
 
 def cmd_ip_cov(args) -> int:
+    if getattr(args, "listen", False):
+        from .bip.client import stream_cov
+
+        def _print_ev(ev: dict) -> None:
+            print(json.dumps(ev), flush=True)
+
+        stream_cov(
+            args.target_ip, _parse_obj_type(args.obj_type), args.instance,
+            duration_s=args.duration, confirmed=args.confirmed, lifetime_s=args.lifetime,
+            target_port=args.port, timeout=args.timeout, dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+            on_event=_print_ev,
+        )
+        return 0
     from .bip.client import subscribe_cov
 
     res = subscribe_cov(
@@ -720,7 +734,7 @@ def cmd_ip_serve(args) -> int:
     from .web import make_server
 
     session, target = _make_bip_session(args)
-    srv = make_server(session, args.host, args.http_port)
+    srv = make_server(session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"BACnet/IP live monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -932,6 +946,276 @@ def cmd_siemens_p2_scan(args) -> int:
     return 0
 
 
+# --- New commissioning / protocol / MS/TP parity commands -------------------
+
+def cmd_ip_wpm(args) -> int:
+    from .bip.client import write_property_multiple
+
+    writes = []
+    for spec in args.specs:
+        # TYPE,INST=VALUE[:PRIORITY]
+        lhs, sep, rhs = spec.partition("=")
+        if not sep or "," not in lhs:
+            raise ValueError(f"bad spec '{spec}', expected TYPE,INST=VALUE[:PRIORITY]")
+        ot_s, inst_s = lhs.split(",", 1)
+        val_s, _, prio_s = rhs.partition(":")
+        prio = int(prio_s) if prio_s else args.priority
+        vtype = "null" if val_s.lower() == "null" else None
+        val = 0 if vtype == "null" else float(val_s) if val_s.replace(".", "", 1).replace("-", "", 1).isdigit() else val_s
+        writes.append((_parse_obj_type(ot_s), int(inst_s), args.prop, val, vtype, prio))
+    res = write_property_multiple(
+        args.target_ip, writes, target_port=args.port, timeout=args.timeout,
+        dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_trend(args) -> int:
+    from .bip.client import read_range
+
+    res = read_range(
+        args.target_ip, _parse_obj_type(args.obj_type), args.instance, args.prop_id,
+        start=args.start, count=args.count, target_port=args.port, timeout=args.timeout,
+        dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_alarms(args) -> int:
+    from .bip.client import get_alarms
+
+    res = get_alarms(
+        args.target_ip, use_summary=args.summary, target_port=args.port, timeout=args.timeout,
+        dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_ack_alarm(args) -> int:
+    from .bip.client import acknowledge_alarm
+
+    res = acknowledge_alarm(
+        args.target_ip, _parse_obj_type(args.obj_type), args.instance, args.event_state, args.source,
+        target_port=args.port, timeout=args.timeout, dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_reinit(args) -> int:
+    from .bip.client import reinitialize_device
+
+    if not args.yes:
+        raise ValueError("ReinitializeDevice modifies live controllers; re-run with --yes to confirm")
+    state_map = {"coldstart": 0, "warmstart": 1, "startbackup": 2, "endbackup": 3, "startrestore": 4, "endrestore": 5, "abortrestore": 6}
+    state = state_map[args.state] if args.state in state_map else int(args.state)
+    res = reinitialize_device(
+        args.target_ip, state, password=args.password, target_port=args.port, timeout=args.timeout,
+        dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_dcc(args) -> int:
+    from .bip.client import device_communication_control
+
+    if not args.yes:
+        raise ValueError("DeviceCommunicationControl modifies live controllers; re-run with --yes to confirm")
+    mode_map = {"enable": 0, "disable": 1, "disable-initiation": 2}
+    mode = mode_map[args.mode] if args.mode in mode_map else int(args.mode)
+    res = device_communication_control(
+        args.target_ip, mode, time_duration=args.duration, password=args.password,
+        target_port=args.port, timeout=args.timeout, dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_write_bdt(args) -> int:
+    from .bip.client import write_bdt
+
+    if not args.yes:
+        raise ValueError("Write-BDT modifies live BBMD routing; re-run with --yes to confirm")
+    entries = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    res = write_bdt(args.bbmd_ip, entries, target_port=args.port, timeout=args.timeout)
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_delete_fdt(args) -> int:
+    from .bip.client import delete_fdt_entry
+
+    if not args.yes:
+        raise ValueError("Delete-FDT-Entry modifies live BBMD state; re-run with --yes to confirm")
+    res = delete_fdt_entry(args.bbmd_ip, args.entry_ip, args.entry_port, target_port=args.port, timeout=args.timeout)
+    print(json.dumps(res, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_ip_log(args) -> int:
+    from .bip.client import poll_log
+
+    pts = []
+    for raw in args.points:
+        parts = raw.split(",")
+        if len(parts) < 2:
+            raise ValueError(f"bad point '{raw}', expected TYPE,INST[,PROP]")
+        ot = _parse_obj_type(parts[0])
+        inst = int(parts[1])
+        pid = int(parts[2]) if len(parts) >= 3 else PROP_PRESENT_VALUE
+        pts.append((ot, inst, pid))
+    rows = poll_log(
+        args.target_ip, pts, args.out, interval_s=args.interval, count=args.count,
+        fmt=args.format, max_rows=args.max_rows, target_port=args.port, timeout=args.timeout,
+        dnet=args.dnet, dadr=_parse_dadr(args.dadr),
+    )
+    print(f"logged {rows} rows to {args.out}")
+    return 0
+
+
+def cmd_ip_topology(args) -> int:
+    from .bip.client import discover, discover_routers, read_bdt
+    from .topology import build_topology, render_topology_mermaid, render_topology_svg
+
+    routers = discover_routers(broadcast_ip=args.broadcast, target_port=args.port, timeout=args.timeout)
+    devices = discover(broadcast_ip=args.broadcast, target_port=args.port, timeout=args.timeout)
+    bdt_map: dict[str, list[dict]] = {}
+    for bip in args.bbmd:
+        try:
+            bdt_map[bip] = read_bdt(bip, target_port=args.port, timeout=args.timeout)
+        except OSError:
+            pass
+    topo = build_topology(routers=routers, devices=devices, bdt_map=bdt_map)
+    if args.mermaid:
+        sys.stdout.write(render_topology_mermaid(topo))
+    elif args.svg:
+        Path(args.svg).write_text(render_topology_svg(topo), encoding="utf-8")
+        print(f"wrote SVG topology to {args.svg}")
+    else:
+        print(json.dumps(topo, indent=2))
+    return 0
+
+
+def _with_mstp_controller(args, fn):
+    from .device import VirtualDevice
+    from .mstp.live import DeviceController, LiveSession, open_serial, serial_source, virtual_bus_source
+    from .mstp.mstp_node import MstpMasterNode, MstpNodeConfig
+
+    dev = VirtualDevice(instance=args.instance, name=f"CLI-MSTP-{args.mac}")
+    ctrl = DeviceController(MstpMasterNode(MstpNodeConfig(ts=args.mac), dev))
+    sess = LiveSession("cli-mstp", args.baud, dict(bacnet.VENDOR_NAMES), device=ctrl)
+    if args.sim_peers:
+        target = virtual_bus_source(ctrl, tick_s=0.001)
+    elif args.port:
+        target = serial_source(open_serial(args.port, args.baud))
+    else:
+        raise ValueError("specify --port COMx or --sim-peers")
+    sess.start(target)
+    try:
+        return fn(ctrl)
+    finally:
+        sess.stop()
+
+
+def cmd_mstp_scan(args) -> int:
+    def run(ctrl):
+        devs = ctrl.discover_devices(timeout=args.timeout)
+        if args.json:
+            print(json.dumps(devs, indent=2))
+        else:
+            for d in devs:
+                print(f"MAC {d['mac']:>3}  Device,{d['instance']}  {d.get('vendor', '')}")
+        return 0
+    return _with_mstp_controller(args, run)
+
+
+def cmd_mstp_points(args) -> int:
+    def run(ctrl):
+        info = ctrl.walk_peer(args.mac_target, device_instance=args.device_instance, timeout=args.timeout)
+        print(json.dumps(info, indent=2))
+        return 0
+    return _with_mstp_controller(args, run)
+
+
+def cmd_mstp_get(args) -> int:
+    def run(ctrl):
+        res = ctrl.inspect_peer_object(args.mac_target, _parse_obj_type(args.obj_type), args.instance_id, timeout=args.timeout)
+        print(json.dumps(res, indent=2))
+        return 0
+    return _with_mstp_controller(args, run)
+
+
+def cmd_mstp_set(args) -> int:
+    def run(ctrl):
+        res = ctrl.write_peer_property(
+            args.mac_target, _parse_obj_type(args.obj_type), args.instance_id, args.prop, args.value,
+            priority=args.priority, timeout=args.timeout,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    return _with_mstp_controller(args, run)
+
+
+def cmd_mstp_release(args) -> int:
+    def run(ctrl):
+        res = ctrl.write_peer_property(
+            args.mac_target, _parse_obj_type(args.obj_type), args.instance_id, PROP_PRESENT_VALUE, 0,
+            value_type="null", priority=args.priority, timeout=args.timeout,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    return _with_mstp_controller(args, run)
+
+
+def cmd_profile(args) -> int:
+    from .profiles import delete_profile, list_profiles, load_profile, save_profile
+
+    if args.profile_cmd == "list":
+        for p in list_profiles():
+            print(f"{p['name']}  ({p['path']})")
+    elif args.profile_cmd == "show":
+        print(json.dumps(load_profile(args.name), indent=2))
+    elif args.profile_cmd == "save":
+        data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        out = save_profile(args.name, data)
+        print(f"saved profile '{args.name}' -> {out}")
+    elif args.profile_cmd == "delete":
+        print("deleted" if delete_profile(args.name) else "not found")
+    return 0
+
+
+def cmd_checklist(args) -> int:
+    from .checklist import render_checklist_csv, render_checklist_html, sample_checklist
+    from .checklist_runner import run_checklist
+
+    if args.checklist_cmd == "sample":
+        data = sample_checklist()
+        if args.out:
+            Path(args.out).write_text(json.dumps(data, indent=2), encoding="utf-8")
+            print(f"wrote sample checklist to {args.out}")
+        else:
+            print(json.dumps(data, indent=2))
+        return 0
+    plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    report = run_checklist(plan)
+    if args.html:
+        Path(args.html).write_text(render_checklist_html(report), encoding="utf-8")
+    if args.csv:
+        Path(args.csv).write_text(render_checklist_csv(report), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
+
+
+def cmd_shell(args) -> int:
+    from .shell import run_shell
+
+    return run_shell(read_only=bool(args.read_only))
+
+
 # --- Parser -----------------------------------------------------------------
 
 def _add_mstp_source_args(p: argparse.ArgumentParser) -> None:
@@ -1077,6 +1361,7 @@ def build_parser() -> argparse.ArgumentParser:
     ui.add_argument("--host", default="127.0.0.1")
     ui.add_argument("--http-port", type=int, default=8765)
     ui.add_argument("--open", action="store_true")
+    ui.add_argument("--read-only", action="store_true", help="enforce server-side Read-Only Safe Mode (blocks writes)")
     ui.set_defaults(fn=cmd_ui)
 
     # MS/TP subcommands
@@ -1102,6 +1387,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--host", default="127.0.0.1")
     w.add_argument("--http-port", type=int, default=8765)
     w.add_argument("--open", action="store_true")
+    w.add_argument("--read-only", action="store_true", help="enforce server-side Read-Only Safe Mode")
     w.set_defaults(fn=cmd_mstp_serve)
 
     d = mstp_sub.add_parser("device", help="act as an active MS/TP device with dummy points + live monitor")
@@ -1135,6 +1421,50 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--bauds", default="9600,19200,38400,76800,115200")
     ab.add_argument("--sample-s", type=float, default=1.2)
     ab.set_defaults(fn=cmd_mstp_autobaud)
+
+    def _add_mstp_cli_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--port", help="RS-485 serial port (e.g. COM3)")
+        sp.add_argument("--sim-peers", action="store_true", help="use simulated virtual MS/TP bus")
+        sp.add_argument("--baud", type=int, default=38400)
+        sp.add_argument("--mac", type=int, default=120)
+        sp.add_argument("--instance", type=int, default=9099)
+        sp.add_argument("--timeout", type=float, default=3.0)
+
+    msc = mstp_sub.add_parser("scan", help="discover MS/TP devices via Who-Is")
+    _add_mstp_cli_args(msc)
+    msc.add_argument("--json", action="store_true")
+    msc.set_defaults(fn=cmd_mstp_scan)
+
+    mpt = mstp_sub.add_parser("points", help="walk object-list on an MS/TP device")
+    mpt.add_argument("mac_target", type=int)
+    mpt.add_argument("--device-instance", type=int)
+    _add_mstp_cli_args(mpt)
+    mpt.set_defaults(fn=cmd_mstp_points)
+
+    mgt = mstp_sub.add_parser("get", help="inspect an object on an MS/TP device")
+    mgt.add_argument("mac_target", type=int)
+    mgt.add_argument("obj_type")
+    mgt.add_argument("instance_id", type=int)
+    _add_mstp_cli_args(mgt)
+    mgt.set_defaults(fn=cmd_mstp_get)
+
+    mst = mstp_sub.add_parser("set", help="override a point on an MS/TP device")
+    mst.add_argument("mac_target", type=int)
+    mst.add_argument("obj_type")
+    mst.add_argument("instance_id", type=int)
+    mst.add_argument("value")
+    mst.add_argument("--prop", type=int, default=PROP_PRESENT_VALUE)
+    mst.add_argument("--priority", type=int, default=8)
+    _add_mstp_cli_args(mst)
+    mst.set_defaults(fn=cmd_mstp_set)
+
+    mrl = mstp_sub.add_parser("release", help="release a priority override on an MS/TP device")
+    mrl.add_argument("mac_target", type=int)
+    mrl.add_argument("obj_type")
+    mrl.add_argument("instance_id", type=int)
+    mrl.add_argument("--priority", type=int, default=8)
+    _add_mstp_cli_args(mrl)
+    mrl.set_defaults(fn=cmd_mstp_release)
 
     # BACnet/IP subcommands
     ip_p = sub.add_parser("ip", help="BACnet/IP (Annex J) discovery, read/write, walk, BBMD, monitor, and device")
@@ -1208,12 +1538,14 @@ def build_parser() -> argparse.ArgumentParser:
     insp.add_argument("--json", action="store_true")
     insp.set_defaults(fn=cmd_ip_inspect)
 
-    cov = ip_sub.add_parser("cov", help="send SubscribeCOV for an object")
+    cov = ip_sub.add_parser("cov", help="send SubscribeCOV (optionally stream incoming notifications)")
     cov.add_argument("target_ip")
     cov.add_argument("obj_type")
     cov.add_argument("instance", type=int)
     cov.add_argument("--lifetime", type=int, default=300)
     cov.add_argument("--confirmed", action="store_true")
+    cov.add_argument("--listen", action="store_true", help="stay open and print COV notifications as JSONL")
+    cov.add_argument("--duration", type=float, default=30.0)
     cov.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
     cov.add_argument("--dnet", type=int)
     cov.add_argument("--dadr")
@@ -1243,6 +1575,7 @@ def build_parser() -> argparse.ArgumentParser:
     isrv.add_argument("--host", default="127.0.0.1")
     isrv.add_argument("--http-port", type=int, default=8765)
     isrv.add_argument("--open", action="store_true")
+    isrv.add_argument("--read-only", action="store_true", help="enforce server-side Read-Only Safe Mode")
     isrv.set_defaults(fn=cmd_ip_serve)
 
     idev = ip_sub.add_parser("device", help="act as an active BACnet/IP device with dummy points + live monitor")
@@ -1299,6 +1632,115 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--timeout", type=float, default=2.0)
     pl.set_defaults(fn=cmd_ip_poll)
 
+    wpm = ip_sub.add_parser("wpm", help="WritePropertyMultiple (TYPE,INST=VALUE[:PRIORITY])")
+    wpm.add_argument("target_ip")
+    wpm.add_argument("specs", nargs="+", metavar="TYPE,INST=VALUE[:PRIORITY]")
+    wpm.add_argument("--prop", type=int, default=PROP_PRESENT_VALUE)
+    wpm.add_argument("--priority", type=int, default=8)
+    wpm.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    wpm.add_argument("--dnet", type=int)
+    wpm.add_argument("--dadr")
+    wpm.add_argument("--timeout", type=float, default=3.0)
+    wpm.set_defaults(fn=cmd_ip_wpm)
+
+    tr = ip_sub.add_parser("trend", help="ReadRange from a TrendLog or buffer object")
+    tr.add_argument("target_ip")
+    tr.add_argument("obj_type")
+    tr.add_argument("instance", type=int)
+    tr.add_argument("--prop-id", type=int, default=131)
+    tr.add_argument("--start", type=int, default=1)
+    tr.add_argument("--count", type=int, default=10)
+    tr.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    tr.add_argument("--dnet", type=int)
+    tr.add_argument("--dadr")
+    tr.add_argument("--timeout", type=float, default=3.0)
+    tr.set_defaults(fn=cmd_ip_trend)
+
+    al = ip_sub.add_parser("alarms", help="query active alarms (GetEventInformation / GetAlarmSummary)")
+    al.add_argument("target_ip")
+    al.add_argument("--summary", action="store_true")
+    al.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    al.add_argument("--dnet", type=int)
+    al.add_argument("--dadr")
+    al.add_argument("--timeout", type=float, default=3.0)
+    al.set_defaults(fn=cmd_ip_alarms)
+
+    aka = ip_sub.add_parser("ack-alarm", help="acknowledge an active alarm")
+    aka.add_argument("target_ip")
+    aka.add_argument("obj_type")
+    aka.add_argument("instance", type=int)
+    aka.add_argument("event_state", type=int)
+    aka.add_argument("--source", default="BACnetTools")
+    aka.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    aka.add_argument("--dnet", type=int)
+    aka.add_argument("--dadr")
+    aka.add_argument("--timeout", type=float, default=3.0)
+    aka.set_defaults(fn=cmd_ip_ack_alarm)
+
+    ri = ip_sub.add_parser("reinit", help="ReinitializeDevice (requires --yes)")
+    ri.add_argument("target_ip")
+    ri.add_argument("state")
+    ri.add_argument("--password")
+    ri.add_argument("--yes", action="store_true")
+    ri.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    ri.add_argument("--dnet", type=int)
+    ri.add_argument("--dadr")
+    ri.add_argument("--timeout", type=float, default=3.0)
+    ri.set_defaults(fn=cmd_ip_reinit)
+
+    dcc = ip_sub.add_parser("dcc", help="DeviceCommunicationControl (requires --yes)")
+    dcc.add_argument("target_ip")
+    dcc.add_argument("mode")
+    dcc.add_argument("--duration", type=int)
+    dcc.add_argument("--password")
+    dcc.add_argument("--yes", action="store_true")
+    dcc.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    dcc.add_argument("--dnet", type=int)
+    dcc.add_argument("--dadr")
+    dcc.add_argument("--timeout", type=float, default=3.0)
+    dcc.set_defaults(fn=cmd_ip_dcc)
+
+    wbdt = ip_sub.add_parser("write-bdt", help="Write-BDT to a BBMD from JSON file (requires --yes)")
+    wbdt.add_argument("bbmd_ip")
+    wbdt.add_argument("file")
+    wbdt.add_argument("--yes", action="store_true")
+    wbdt.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    wbdt.add_argument("--timeout", type=float, default=3.0)
+    wbdt.set_defaults(fn=cmd_ip_write_bdt)
+
+    dfdt = ip_sub.add_parser("delete-fdt", help="Delete-FDT-Entry on a BBMD (requires --yes)")
+    dfdt.add_argument("bbmd_ip")
+    dfdt.add_argument("entry_ip")
+    dfdt.add_argument("--entry-port", type=int, default=DEFAULT_BIP_PORT)
+    dfdt.add_argument("--yes", action="store_true")
+    dfdt.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    dfdt.add_argument("--timeout", type=float, default=3.0)
+    dfdt.set_defaults(fn=cmd_ip_delete_fdt)
+
+    lg = ip_sub.add_parser("log", help="headless continuous trend logger (CSV or JSONL with rotation)")
+    lg.add_argument("target_ip")
+    lg.add_argument("points", nargs="+", metavar="TYPE,INST[,PROP]")
+    lg.add_argument("--out", required=True)
+    lg.add_argument("--interval", type=float, default=5.0)
+    lg.add_argument("--count", type=int)
+    lg.add_argument("--format", choices=("csv", "jsonl"), default="csv")
+    lg.add_argument("--max-rows", type=int, default=50000)
+    lg.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    lg.add_argument("--dnet", type=int)
+    lg.add_argument("--dadr")
+    lg.add_argument("--timeout", type=float, default=3.0)
+    lg.set_defaults(fn=cmd_ip_log)
+
+    topo = ip_sub.add_parser("topology", help="build network topology map (JSON, Mermaid, or SVG)")
+    topo.add_argument("--broadcast", default="255.255.255.255")
+    topo.add_argument("--bbmd", action="append", default=[])
+    topo.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)
+    topo.add_argument("--timeout", type=float, default=2.0)
+    topo.add_argument("--mermaid", action="store_true")
+    topo.add_argument("--svg", metavar="PATH")
+    topo.add_argument("--json", action="store_true")
+    topo.set_defaults(fn=cmd_ip_topology)
+
     # Siemens APOGEE P1 / P2 subcommands
     si_p = sub.add_parser("siemens", help="Siemens APOGEE P1 (FLN RS-485) and P2 (BLN/ALN Ethernet) tools")
     si_sub = si_p.add_subparsers(dest="siemens_target", required=True)
@@ -1334,6 +1776,39 @@ def build_parser() -> argparse.ArgumentParser:
     p2s.add_argument("--timeout", type=float, default=0.5)
     p2s.add_argument("--json", action="store_true")
     p2s.set_defaults(fn=cmd_siemens_p2_scan)
+
+    # Site profiles
+    prof_p = sub.add_parser("profile", help="manage saved JSON site profiles")
+    prof_sub = prof_p.add_subparsers(dest="profile_cmd", required=True)
+    pr_l = prof_sub.add_parser("list", help="list saved site profiles")
+    pr_l.set_defaults(fn=cmd_profile)
+    pr_sh = prof_sub.add_parser("show", help="show a site profile JSON")
+    pr_sh.add_argument("name")
+    pr_sh.set_defaults(fn=cmd_profile)
+    pr_sv = prof_sub.add_parser("save", help="save a site profile from a JSON file")
+    pr_sv.add_argument("name")
+    pr_sv.add_argument("file")
+    pr_sv.set_defaults(fn=cmd_profile)
+    pr_dl = prof_sub.add_parser("delete", help="delete a saved site profile")
+    pr_dl.add_argument("name")
+    pr_dl.set_defaults(fn=cmd_profile)
+
+    # Commissioning checklists
+    chk_p = sub.add_parser("checklist", help="run declarative commissioning checkout checklists")
+    chk_sub = chk_p.add_subparsers(dest="checklist_cmd", required=True)
+    chk_s = chk_sub.add_parser("sample", help="print or write a sample VAV checkout checklist JSON")
+    chk_s.add_argument("--out", metavar="PATH")
+    chk_s.set_defaults(fn=cmd_checklist)
+    chk_r = chk_sub.add_parser("run", help="execute a checklist plan JSON against a live controller")
+    chk_r.add_argument("plan")
+    chk_r.add_argument("--html", metavar="PATH")
+    chk_r.add_argument("--csv", metavar="PATH")
+    chk_r.set_defaults(fn=cmd_checklist)
+
+    # Interactive shell
+    sh_p = sub.add_parser("shell", help="launch interactive BACnet field-tech REPL shell")
+    sh_p.add_argument("--read-only", action="store_true")
+    sh_p.set_defaults(fn=cmd_shell)
 
     return p
 

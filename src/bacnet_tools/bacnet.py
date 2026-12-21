@@ -26,19 +26,7 @@ PDU_CONFIRMED, PDU_UNCONFIRMED, PDU_SIMPLE_ACK, PDU_COMPLEX_ACK = 0, 1, 2, 3
 PDU_SEGMENT_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT = 4, 5, 6, 7
 RESPONSE_PDUS = frozenset({PDU_SIMPLE_ACK, PDU_COMPLEX_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT})
 
-# Vendor IDs from the ASHRAE registry. Extend/override at runtime with --vendor-map ID=Name.
-VENDOR_NAMES = {
-    0: "ASHRAE", 1: "NIST", 2: "Trane", 3: "Daikin Applied Americas", 5: "Johnson Controls",
-    6: "ABB", 7: "Siemens", 8: "Delta Controls", 10: "Schneider Electric", 11: "TAC",
-    15: "Cornell", 16: "Carrier", 17: "Honeywell", 18: "Alerton", 19: "TAC AB",
-    23: "York", 24: "Automated Logic", 28: "KMC Controls", 35: "Reliable Controls",
-    36: "Tridium", 39: "Kieback & Peter", 53: "Daikin Industries", 80: "Sauter",
-    82: "Mitsubishi Electric (Inazawa)", 91: "Trend Control Systems", 95: "Richards-Zeta",
-    99: "Mitsubishi Electric (AC&R)", 129: "Distech Controls", 140: "Viconics",
-    141: "Yaskawa", 171: "Cylon Controls", 173: "Mitsubishi Electric (BTS)",
-    176: "Lutron", 178: "LOYTEC", 190: "Danfoss", 335: "Schneider Electric",
-    421: "Mitsubishi Electric (Nagoya)", 423: "Belimo",
-}
+from .vendors import VENDOR_NAMES  # noqa: F401  (re-exported for compatibility)
 
 
 @dataclass(frozen=True)

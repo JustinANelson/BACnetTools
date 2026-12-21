@@ -5,8 +5,11 @@ Binds to 127.0.0.1 by default; the API exposes raw bus/network data, so only wid
 
 from __future__ import annotations
 
+import base64
+import datetime
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -14,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import bacnet
 from .bip.analysis import BipAnalysisConfig, analyze_bip
 from .bip.bvlc import DEFAULT_BIP_PORT
+from .bip.compare import compare_bip
 from .bip.client import (
     discover_routers,
     discover_with_meta,
@@ -25,6 +29,7 @@ from .bip.client import (
     subscribe_cov,
     walk_device,
     write_property,
+    write_property_multiple,
 )
 from .bip.live import BipDeviceController, BipLiveSession, udp_source, virtual_lan_source
 from .bip.scenarios import BIP_SCENARIOS
@@ -32,7 +37,9 @@ from .bip.sim import simulate_bip
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE, BacnetPoint, VirtualDevice
 from .doctor import list_network_interfaces, run_doctor
 from .html_report import render_html_report
+from .ledger import OverrideLedger
 from .mstp.analysis import AnalysisConfig, analyze
+from .mstp.compare import compare as compare_mstp
 from .mstp.live import DeviceController, LiveSession, open_serial, serial_source, virtual_bus_source
 from .mstp.monitor import QUIET_TYPES
 from .mstp.mstp_node import MstpMasterNode, MstpNodeConfig
@@ -40,7 +47,12 @@ from .mstp.scenarios import SCENARIOS as MSTP_SCENARIOS
 from .mstp.serial_io import detect_baud, list_serial_ports
 from .mstp.sim import simulate
 from .pcapio import parse_capture_bytes
+from .profiles import delete_profile, list_profiles, save_profile
+from .siemens.adapters import parse_p2_pcap_bytes, scan_p2_hosts
+from .siemens.p1 import P1Burst, analyze_p1_bursts
+from .siemens.p2 import analyze_p2_packets
 from .snapshot import diff_snapshots
+from .topology import build_topology, render_topology_mermaid, render_topology_svg
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_LIMIT = 5000
@@ -75,13 +87,16 @@ def _parse_dadr(spec: str | None) -> bytes:
 
 
 class WorkbenchManager:
-    """Holds the active live session (if any) and last offline/scenario analysis."""
+    """Holds the active live session (if any), override ledger, safe-mode flag, and last analysis."""
 
-    def __init__(self, initial_session=None):
+    def __init__(self, initial_session=None, *, read_only: bool = False):
         self._lock = threading.Lock()
         self.session = initial_session
         self._owns_session = False
         self.last_analysis: dict | None = None
+        self.ledger = OverrideLedger()
+        self.read_only = bool(read_only)
+        self.read_only_locked = bool(read_only)
 
     def get_session(self):
         with self._lock:
@@ -182,6 +197,56 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "app.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/api/doctor":
                 self._json(run_doctor())
+            elif url.path == "/api/safe-mode":
+                self._json({"read_only": mgr.read_only, "locked": mgr.read_only_locked})
+            elif url.path == "/api/ledger":
+                self._json({"entries": mgr.ledger.all_entries(), "active_count": len(mgr.ledger.active())})
+            elif url.path == "/api/ledger.csv":
+                self._send(200, mgr.ledger.to_csv().encode("utf-8"), "text/csv; charset=utf-8",
+                           {"Content-Disposition": 'attachment; filename="override-ledger.csv"'})
+            elif url.path == "/api/profiles":
+                self._json({"profiles": list_profiles()})
+            elif url.path == "/api/frames/stream":
+                since = _int_param(q, "since", 0)
+                hide_quiet = q.get("hide_quiet", ["0"])[0] == "1"
+                max_events = _int_param(q, "max_events", 0)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                sent = 0
+                try:
+                    for _ in range(120):
+                        cur = mgr.get_session()
+                        if cur is None:
+                            self.wfile.write(b": idle\n\n")
+                            self.wfile.flush()
+                            if max_events > 0:
+                                break
+                            time.sleep(0.5)
+                            continue
+                        entries, last = cur.entries_since(since, 500)
+                        if entries:
+                            since = last
+                            if getattr(cur, "protocol", "mstp") == "mstp" and hide_quiet:
+                                entries = [e for e in entries if e["type_id"] not in QUIET_TYPES or not e["ok"]]
+                            if entries:
+                                payload = json.dumps({"frames": entries, "last": last})
+                                self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+                                sent += 1
+                                if max_events > 0 and sent >= max_events:
+                                    break
+                        else:
+                            self.wfile.write(b": ping\n\n")
+                            self.wfile.flush()
+                            if max_events > 0 and sent >= max_events:
+                                break
+                        time.sleep(0.25)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
             elif url.path == "/api/ports":
                 self._json({"ports": list_serial_ports()})
             elif url.path == "/api/network":
@@ -240,6 +305,22 @@ def make_handler(session_or_mgr):
             else:
                 self._json({"error": "not found"}, 404)
 
+        def do_DELETE(self):  # noqa: N802
+            url = urlparse(self.path)
+            q = parse_qs(url.query)
+            if url.path == "/api/profiles":
+                name = (q.get("name", [""])[0] or "").strip()
+                if not name:
+                    self._json({"error": "name parameter required"}, 400)
+                    return
+                try:
+                    ok = delete_profile(name)
+                    self._json({"ok": ok})
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
+                return
+            self._json({"error": "not found"}, 404)
+
         def do_POST(self):  # noqa: N802
             url = urlparse(self.path)
             q = parse_qs(url.query)
@@ -266,6 +347,164 @@ def make_handler(session_or_mgr):
                     return
 
                 body = self._read_json()
+
+                if url.path == "/api/safe-mode":
+                    if mgr.read_only_locked:
+                        self._json({"error": "safe mode is locked on by server flag --read-only"}, 403)
+                        return
+                    mgr.read_only = bool(body.get("read_only", mgr.read_only))
+                    self._json({"ok": True, "read_only": mgr.read_only, "locked": mgr.read_only_locked})
+                    return
+
+                mutating_paths = {
+                    "/api/ip/write", "/api/ip/relinquish", "/api/ip/wpm",
+                    "/api/mstp/write", "/api/mstp/relinquish", "/api/device/write",
+                }
+                if url.path in mutating_paths and mgr.read_only:
+                    self._json({"error": "server is in Read-Only Safe Mode"}, 403)
+                    return
+
+                if url.path == "/api/profiles":
+                    name = str(body.get("name") or "").strip()
+                    if not name:
+                        raise ValueError("profile name is required")
+                    data = body.get("data") if isinstance(body.get("data"), dict) else body
+                    path = save_profile(name, data)
+                    self._json({"ok": True, "name": name, "path": str(path)})
+                    return
+
+                if url.path == "/api/ledger/release-all":
+                    if mgr.read_only_locked:
+                        self._json({"error": "server is locked in Read-Only Safe Mode"}, 403)
+                        return
+                    released = []
+                    failed = []
+                    for e in mgr.ledger.active():
+                        try:
+                            if e["transport"] == "mstp":
+                                if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
+                                    failed.append({"id": e["id"], "error": "no active MS/TP session"})
+                                    continue
+                                r = sess.device.write_peer_property(
+                                    int(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]),
+                                    int(e["prop_id"]), 0, value_type="null", priority=int(e["priority"] or 8),
+                                )
+                            else:
+                                r = write_property(
+                                    str(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]),
+                                    0, prop_id=int(e["prop_id"]), value_type="null", priority=int(e["priority"] or 8),
+                                    target_port=int(e["port"] or DEFAULT_BIP_PORT),
+                                    dnet=e["dnet"], dadr=_parse_dadr(e["dadr"]),
+                                )
+                            if r.get("ok"):
+                                mgr.ledger.mark_released(e["id"])
+                                released.append(e["id"])
+                            else:
+                                failed.append({"id": e["id"], "error": r.get("error", "write failed")})
+                        except Exception as exc:
+                            failed.append({"id": e["id"], "error": str(exc)})
+                    self._json({"ok": len(failed) == 0, "released": released, "failed": failed})
+                    return
+
+                if url.path == "/api/analyze/compare":
+                    baud = int(body.get("baud") or 38400)
+                    if body.get("scenario_a") and body.get("scenario_b"):
+                        sa, sb = str(body["scenario_a"]), str(body["scenario_b"])
+                        dur = float(body.get("duration_s") or 30.0)
+                        seed = int(body.get("seed") or 1)
+                        if sa in MSTP_SCENARIOS and sb in MSTP_SCENARIOS:
+                            ra = analyze(simulate(MSTP_SCENARIOS[sa](seed=seed, duration_s=dur)), AnalysisConfig(baud=baud), label=sa)
+                            rb = analyze(simulate(MSTP_SCENARIOS[sb](seed=seed, duration_s=dur)), AnalysisConfig(baud=baud), label=sb)
+                            self._json({"ok": True, "protocol": "mstp", "comparison": compare_mstp(ra, rb)})
+                            return
+                        if sa in BIP_SCENARIOS and sb in BIP_SCENARIOS:
+                            ra = analyze_bip(simulate_bip(BIP_SCENARIOS[sa](seed=seed, duration_s=dur)), BipAnalysisConfig(), label=sa)
+                            rb = analyze_bip(simulate_bip(BIP_SCENARIOS[sb](seed=seed, duration_s=dur)), BipAnalysisConfig(), label=sb)
+                            self._json({"ok": True, "protocol": "bacnet-ip", "comparison": compare_bip(ra, rb)})
+                            return
+                        raise ValueError("scenarios must both be MS/TP or both be BACnet/IP")
+                    raw_a = base64.b64decode(body["a_b64"])
+                    raw_b = base64.b64decode(body["b_b64"])
+                    ca = parse_capture_bytes(raw_a, path=str(body.get("label_a") or "before.pcap"))
+                    cb = parse_capture_bytes(raw_b, path=str(body.get("label_b") or "after.pcap"))
+                    if ca.protocol != cb.protocol:
+                        raise ValueError(f"cannot compare {ca.protocol} with {cb.protocol}")
+                    if ca.protocol == "bacnet-ip":
+                        ra = analyze_bip(ca.packets, BipAnalysisConfig(), label=str(body.get("label_a") or "before"))
+                        rb = analyze_bip(cb.packets, BipAnalysisConfig(), label=str(body.get("label_b") or "after"))
+                        self._json({"ok": True, "protocol": "bacnet-ip", "comparison": compare_bip(ra, rb)})
+                    else:
+                        ra = analyze(ca.frames, AnalysisConfig(baud=baud), label=str(body.get("label_a") or "before"))
+                        rb = analyze(cb.frames, AnalysisConfig(baud=baud), label=str(body.get("label_b") or "after"))
+                        self._json({"ok": True, "protocol": "mstp", "comparison": compare_mstp(ra, rb)})
+                    return
+
+                if url.path == "/api/ip/topology":
+                    routers = body.get("routers")
+                    devices = body.get("devices")
+                    bdt_map = body.get("bdt_map") or {}
+                    if routers is None and devices is None:
+                        bcast = str(body.get("broadcast") or "255.255.255.255")
+                        tport = int(body.get("port") or DEFAULT_BIP_PORT)
+                        timeout = float(body.get("timeout") or 1.5)
+                        routers = discover_routers(broadcast_ip=bcast, target_port=tport, timeout=timeout)
+                        devices, _ = discover_with_meta(broadcast_ip=bcast, target_port=tport, timeout=timeout)
+                    topo = build_topology(routers=routers, devices=devices, bdt_map=bdt_map, analysis=mgr.last_analysis)
+                    self._json({
+                        "ok": True,
+                        "topology": topo,
+                        "mermaid": render_topology_mermaid(topo),
+                        "svg": render_topology_svg(topo),
+                    })
+                    return
+
+                if url.path == "/api/ip/wpm":
+                    writes = [
+                        (
+                            _parse_obj_type(w["obj_type"]),
+                            int(w["instance"]),
+                            int(w.get("prop_id", PROP_PRESENT_VALUE)),
+                            w["value"],
+                            w.get("value_type"),
+                            int(w["priority"]) if w.get("priority") not in (None, "") else None,
+                        )
+                        for w in body.get("writes", [])
+                    ]
+                    res = write_property_multiple(
+                        str(body["target_ip"]), writes,
+                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
+                        timeout=float(body.get("timeout") or 3.0),
+                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                        dadr=_parse_dadr(body.get("dadr")),
+                    )
+                    self._json(res)
+                    return
+
+                if url.path == "/api/siemens/p1/analyze":
+                    text = str(body.get("jsonl") or "")
+                    baud = int(body.get("baud") or 4800)
+                    bursts = []
+                    for line in text.splitlines():
+                        if not line.strip():
+                            continue
+                        obj = json.loads(line)
+                        hex_str = obj.get("hex") or obj.get("data") or ""
+                        bursts.append(P1Burst(int(obj.get("ts_ns", 0)), bytes.fromhex(str(hex_str)), float(obj.get("gap_before_ms", 0.0))))
+                    self._json({"ok": True, "result": analyze_p1_bursts(bursts, baud=baud)})
+                    return
+
+                if url.path == "/api/siemens/p2/analyze":
+                    raw = base64.b64decode(body.get("pcap_b64") or "")
+                    pkts = parse_p2_pcap_bytes(raw)
+                    self._json({"ok": True, "result": analyze_p2_packets(pkts)})
+                    return
+
+                if url.path == "/api/siemens/p2/scan":
+                    targets = list(body.get("targets") or [])
+                    ports = tuple(int(p) for p in (body.get("ports") or [5033, 5034, 5400, 5441, 5442]))
+                    timeout = float(body.get("timeout") or 0.5)
+                    self._json({"ok": True, "hosts": scan_p2_hosts(targets, ports=ports, timeout=timeout)})
+                    return
 
                 if url.path == "/api/session/start":
                     self._json({"ok": True, "state": mgr.start_session(body)})
@@ -428,6 +667,21 @@ def make_handler(session_or_mgr):
                         dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
                         dadr=_parse_dadr(body.get("dadr")),
                     )
+                    if res.get("ok"):
+                        mgr.ledger.record(
+                            ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                            transport="ip",
+                            target=str(body["target_ip"]),
+                            port=int(body.get("port") or DEFAULT_BIP_PORT),
+                            dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+                            dadr=str(body.get("dadr") or ""),
+                            obj_type=body["obj_type"],
+                            instance=int(body["instance"]),
+                            prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
+                            priority=int(body["priority"]) if body.get("priority") not in (None, "") else 8,
+                            old_value=body.get("old_value"),
+                            new_value=body["value"],
+                        )
                     self._json(res)
                     return
                 if url.path == "/api/ip/bdt":
@@ -472,6 +726,18 @@ def make_handler(session_or_mgr):
                             priority=int(body["priority"]) if body.get("priority") not in (None, "") else None,
                             timeout=float(body.get("timeout") or 3.0),
                         )
+                        if res.get("ok"):
+                            mgr.ledger.record(
+                                ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                                transport="mstp",
+                                target=str(dst),
+                                obj_type=body["obj_type"],
+                                instance=int(body["instance"]),
+                                prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
+                                priority=int(body["priority"]) if body.get("priority") not in (None, "") else 8,
+                                old_value=body.get("old_value"),
+                                new_value=body["value"],
+                            )
                         self._json(res)
                         return
                     if url.path == "/api/mstp/relinquish":
@@ -545,8 +811,8 @@ def make_handler(session_or_mgr):
     return Handler
 
 
-def make_server(session, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
-    mgr = session if isinstance(session, WorkbenchManager) else WorkbenchManager(session)
+def make_server(session, host: str = "127.0.0.1", port: int = 8765, *, read_only: bool = False) -> ThreadingHTTPServer:
+    mgr = session if isinstance(session, WorkbenchManager) else WorkbenchManager(session, read_only=read_only)
     srv = ThreadingHTTPServer((host, port), make_handler(mgr))
     srv.daemon_threads = True
     srv.workbench_mgr = mgr  # type: ignore[attr-defined]

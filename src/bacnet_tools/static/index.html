@@ -78,6 +78,26 @@ try {
           <span class="muted">This PC IP:</span>
           <div id="exp-local-ips" class="row-gap"></div>
           <button type="button" id="exp-net-refresh" title="Refresh local IP addresses">Refresh IP</button>
+          <span class="muted" style="margin-left:auto">Profile:</span>
+          <select id="prof-select" style="min-width:120px"><option value="">(profiles)</option></select>
+          <button type="button" id="prof-load-btn">Load</button>
+          <button type="button" id="prof-save-btn">Save</button>
+          <button type="button" id="prof-del-btn">Del</button>
+        </div>
+        <div class="net-strip" style="margin-top:6px">
+          <span class="pill" id="override-badge">Active Overrides: 0</span>
+          <button type="button" id="ledger-refresh-btn">Refresh Ledger</button>
+          <button type="button" id="ledger-release-all-btn" class="btn-danger" disabled>Release All Overrides</button>
+          <a class="btn" href="/api/ledger.csv">Export Ledger CSV</a>
+          <button type="button" id="exp-topo-btn" style="margin-left:auto">Topology Map</button>
+        </div>
+        <div id="topo-panel" class="card pad" style="margin-top:8px" hidden>
+          <div class="row-between" style="margin-bottom:6px">
+            <strong>Network Topology Map</strong>
+            <button type="button" id="topo-close-btn">Close</button>
+          </div>
+          <div id="topo-svg-box"></div>
+          <div id="topo-findings" style="margin-top:6px"></div>
         </div>
         <details class="adv-box" style="margin-top:8px">
           <summary>Advanced Network Options (Port, BBMD, Instance Range, Routers, BDT/FDT)</summary>
@@ -262,6 +282,36 @@ try {
           </div>
         </div>
       </div>
+      <div class="card pad" style="margin-top:12px">
+        <div class="card-sub">Before / After Capture Compare</div>
+        <div class="row-gap">
+          <label>Before Scenario
+            <select id="cmp-scn-a">
+              <option value="siemens-only">MS/TP: Healthy (siemens-only)</option>
+              <option value="mixed-vendor">MS/TP: Faults (mixed-vendor)</option>
+              <option value="bip-clean">BACnet/IP: Healthy (bip-clean)</option>
+              <option value="bip-broadcast-storm">BACnet/IP: Storm (bip-broadcast-storm)</option>
+              <option value="bip-bbmd-trouble">BACnet/IP: BBMD (bip-bbmd-trouble)</option>
+            </select>
+          </label>
+          <label>After Scenario
+            <select id="cmp-scn-b">
+              <option value="mixed-vendor" selected>MS/TP: Faults (mixed-vendor)</option>
+              <option value="siemens-only">MS/TP: Healthy (siemens-only)</option>
+              <option value="bip-broadcast-storm">BACnet/IP: Storm (bip-broadcast-storm)</option>
+              <option value="bip-bbmd-trouble">BACnet/IP: BBMD (bip-bbmd-trouble)</option>
+              <option value="bip-clean">BACnet/IP: Healthy (bip-clean)</option>
+            </select>
+          </label>
+          <button type="button" id="cmp-run-btn" class="btn-primary">Compare Scenarios</button>
+        </div>
+        <div class="row-gap" style="margin-top:8px">
+          <label>Or Before File <input type="file" id="cmp-file-a" accept=".pcap,.pcapng,.cap"></label>
+          <label>After File <input type="file" id="cmp-file-b" accept=".pcap,.pcapng,.cap"></label>
+          <button type="button" id="cmp-files-btn">Compare Files</button>
+        </div>
+        <div id="cmp-output" class="table-wrapper" style="margin-top:10px"></div>
+      </div>
       <div id="an-results" class="an-results" hidden>
         <div class="row-between">
           <div class="row-gap">
@@ -307,6 +357,28 @@ try {
           </div>
           <div id="doc-cards" class="kpis-grid"></div>
           <ul id="doc-recs" class="recs-list" style="margin-top:10px"></ul>
+        </div>
+      </div>
+
+      <div class="card pad">
+        <div class="card-sub">Siemens APOGEE P1 (FLN) &amp; P2 (BLN/ALN)</div>
+        <div class="two-col">
+          <div>
+            <div class="muted" style="margin-bottom:4px">P2 TCP Port Scanner (IP or CIDR)</div>
+            <div class="row-gap">
+              <input type="text" id="si-p2-targets" placeholder="e.g. 192.168.10.0/28" style="width:200px">
+              <button type="button" id="si-p2-scan-btn" class="btn-primary">Scan P2 Ports</button>
+            </div>
+            <pre id="si-p2-out" class="code-out" style="margin-top:6px;max-height:110px">Ready.</pre>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px">P1 Burst Trace Analyzer (JSONL)</div>
+            <textarea id="si-p1-jsonl" rows="3" placeholder='{"ts_ns":0,"data":"5501..."}' style="width:100%"></textarea>
+            <div class="row-gap" style="margin-top:4px">
+              <button type="button" id="si-p1-btn">Analyze P1 Trace</button>
+            </div>
+            <pre id="si-p1-out" class="code-out" style="margin-top:6px;max-height:110px">Ready.</pre>
+          </div>
         </div>
       </div>
 

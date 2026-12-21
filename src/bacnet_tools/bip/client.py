@@ -51,11 +51,25 @@ from .bvlc import (
     READ_FDT_ACK,
     decode_bvlc,
     encode_broadcast_npdu,
+    encode_delete_fdt_entry,
     encode_distribute_broadcast,
     encode_read_bdt,
     encode_read_fdt,
     encode_register_foreign_device,
     encode_unicast_npdu,
+    encode_write_bdt,
+)
+from ..device import (
+    build_acknowledge_alarm,
+    build_device_comm_control,
+    build_get_alarm_summary,
+    build_get_event_information,
+    build_read_range,
+    build_reinitialize_device,
+    build_write_property_multiple,
+    decode_cov_notification,
+    decode_event_summary,
+    decode_read_range_ack,
 )
 
 
@@ -838,3 +852,394 @@ def snapshot_controller(
         "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "points": points,
     }
+
+
+def auto_broadcast_targets() -> list[dict]:
+    """Return directed subnet broadcast addresses from local NICs plus 255.255.255.255."""
+    from ..doctor import list_network_interfaces
+
+    targets: list[dict] = []
+    seen: set[str] = set()
+    for iface in list_network_interfaces():
+        bcast = str(iface.get("broadcast") or "").strip()
+        if bcast and bcast not in seen and not iface.get("apipa"):
+            seen.add(bcast)
+            targets.append({
+                "adapter": iface.get("adapter", "NIC"),
+                "ip": iface.get("ip", ""),
+                "broadcast": bcast,
+                "cidr": iface.get("cidr", ""),
+            })
+    if "255.255.255.255" not in seen:
+        targets.append({
+            "adapter": "Global",
+            "ip": "0.0.0.0",
+            "broadcast": "255.255.255.255",
+            "cidr": "",
+        })
+    return targets
+
+
+def write_property_multiple(
+    target_ip: str,
+    writes: list[tuple],
+    *,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Send WritePropertyMultiple for a list of (obj_type, instance, prop_id, value, value_type, priority)."""
+    npdu = build_write_property_multiple(writes, invoke_id=invoke_id, dnet=dnet, dadr=dadr)
+    with _open_udp(bind_ip, 0) as sock:
+        return _send_confirmed_on_sock(
+            sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr
+        )
+
+
+def read_range(
+    target_ip: str,
+    obj_type: int,
+    instance: int,
+    prop_id: int = 131,
+    *,
+    start: int = 1,
+    count: int = 10,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Send ReadRange for TrendLog/buffer objects."""
+    npdu = build_read_range(obj_type, instance, prop_id, invoke_id=invoke_id, by_position=(start, count), dnet=dnet, dadr=dadr)
+    with _open_udp(bind_ip, 0) as sock:
+        out_raw = encode_unicast_npdu(npdu)
+        sock.sendto(out_raw, (target_ip, target_port))
+        deadline = time.monotonic() + timeout
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(f"no ReadRange response from {target_ip}:{target_port} within {timeout}s")
+            sock.settimeout(min(0.25, rem))
+            try:
+                data, (src_ip, src_port) = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
+                continue
+            rnpdu = bacnet.parse_npdu(pkt.npdu)
+            if rnpdu is None or rnpdu.network_message is not None:
+                continue
+            apdu = bacnet.parse_apdu(rnpdu.payload)
+            if apdu is None or apdu.invoke_id != (invoke_id & 0xFF):
+                continue
+            if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
+                return {"ok": True, **decode_read_range_ack(apdu.body)}
+            resp = decode_client_response(apdu, src_ip)
+            return resp or {"ok": False, "error": "unexpected response"}
+
+
+def get_alarms(
+    target_ip: str,
+    *,
+    use_summary: bool = False,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Query active alarms via GetEventInformation (default) or GetAlarmSummary."""
+    npdu = (
+        build_get_alarm_summary(invoke_id=invoke_id, dnet=dnet, dadr=dadr)
+        if use_summary
+        else build_get_event_information(invoke_id=invoke_id, dnet=dnet, dadr=dadr)
+    )
+    with _open_udp(bind_ip, 0) as sock:
+        sock.sendto(encode_unicast_npdu(npdu), (target_ip, target_port))
+        deadline = time.monotonic() + timeout
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(f"no alarm response from {target_ip}:{target_port} within {timeout}s")
+            sock.settimeout(min(0.25, rem))
+            try:
+                data, (src_ip, src_port) = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
+                continue
+            rnpdu = bacnet.parse_npdu(pkt.npdu)
+            if rnpdu is None or rnpdu.network_message is not None:
+                continue
+            apdu = bacnet.parse_apdu(rnpdu.payload)
+            if apdu is None or apdu.invoke_id != (invoke_id & 0xFF):
+                continue
+            if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
+                return {"ok": True, "alarms": decode_event_summary(apdu.body)}
+            resp = decode_client_response(apdu, src_ip)
+            return resp or {"ok": False, "error": "unexpected response"}
+
+
+def acknowledge_alarm(
+    target_ip: str,
+    obj_type: int,
+    instance: int,
+    event_state: int,
+    source_name: str,
+    *,
+    proc_id: int = 1,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Send AcknowledgeAlarm confirmed service."""
+    npdu = build_acknowledge_alarm(proc_id, obj_type, instance, event_state, source_name, invoke_id=invoke_id, dnet=dnet, dadr=dadr)
+    with _open_udp(bind_ip, 0) as sock:
+        return _send_confirmed_on_sock(sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+
+
+def reinitialize_device(
+    target_ip: str,
+    state: int,
+    *,
+    password: str | None = None,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Send ReinitializeDevice (0=coldstart, 1=warmstart, etc.)."""
+    npdu = build_reinitialize_device(state, invoke_id=invoke_id, password=password, dnet=dnet, dadr=dadr)
+    with _open_udp(bind_ip, 0) as sock:
+        return _send_confirmed_on_sock(sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+
+
+def device_communication_control(
+    target_ip: str,
+    enable_disable: int,
+    *,
+    time_duration: int | None = None,
+    password: str | None = None,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    invoke_id: int = 1,
+) -> dict:
+    """Send DeviceCommunicationControl (0=enable, 1=disable, 2=disable-initiation)."""
+    npdu = build_device_comm_control(
+        enable_disable, invoke_id=invoke_id, time_duration=time_duration, password=password, dnet=dnet, dadr=dadr
+    )
+    with _open_udp(bind_ip, 0) as sock:
+        return _send_confirmed_on_sock(sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+
+
+def write_bdt(
+    bbmd_ip: str,
+    entries: list[dict],
+    *,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+) -> dict:
+    """Write a Broadcast Distribution Table to a BBMD and wait for BVLC-Result."""
+    with _open_udp(bind_ip, 0) as sock:
+        sock.sendto(encode_write_bdt(entries), (bbmd_ip, target_port))
+        sock.settimeout(timeout)
+        data, (src_ip, src_port) = sock.recvfrom(2048)
+        pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+        if pkt and pkt.bvlc_function == BVLC_RESULT and pkt.bvlc_detail:
+            rc = pkt.bvlc_detail.get("result_code", -1)
+            return {"ok": rc == 0, "result_code": rc, "result_name": pkt.bvlc_detail.get("result_name", "")}
+        return {"ok": False, "error": "unexpected BVLC reply"}
+
+
+def delete_fdt_entry(
+    bbmd_ip: str,
+    entry_ip: str,
+    entry_port: int = DEFAULT_BIP_PORT,
+    *,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+) -> dict:
+    """Delete a Foreign Device Table entry on a BBMD and wait for BVLC-Result."""
+    with _open_udp(bind_ip, 0) as sock:
+        sock.sendto(encode_delete_fdt_entry(entry_ip, entry_port), (bbmd_ip, target_port))
+        sock.settimeout(timeout)
+        data, (src_ip, src_port) = sock.recvfrom(2048)
+        pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+        if pkt and pkt.bvlc_function == BVLC_RESULT and pkt.bvlc_detail:
+            rc = pkt.bvlc_detail.get("result_code", -1)
+            return {"ok": rc == 0, "result_code": rc, "result_name": pkt.bvlc_detail.get("result_name", "")}
+        return {"ok": False, "error": "unexpected BVLC reply"}
+
+
+def stream_cov(
+    target_ip: str,
+    obj_type: int,
+    instance: int,
+    *,
+    duration_s: float = 30.0,
+    lifetime_s: int = 300,
+    confirmed: bool = False,
+    process_id: int = 1,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    on_event=None,
+) -> list[dict]:
+    """SubscribeCOV, stream incoming notifications with auto-renewal, then unsubscribe."""
+    events: list[dict] = []
+    invoke_id = 1
+    with _open_udp(bind_ip, 0) as sock:
+        sub_npdu = build_subscribe_cov(
+            invoke_id, process_id, obj_type, instance,
+            confirmed=confirmed, lifetime_s=lifetime_s, dnet=dnet, dadr=dadr,
+        )
+        _send_confirmed_on_sock(sock, target_ip, target_port, sub_npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+        next_renew = time.monotonic() + max(5.0, lifetime_s * 0.8)
+        end_at = time.monotonic() + duration_s
+        try:
+            while time.monotonic() < end_at:
+                now = time.monotonic()
+                if now >= next_renew:
+                    invoke_id = (invoke_id % 250) + 1
+                    renew_npdu = build_subscribe_cov(
+                        invoke_id, process_id, obj_type, instance,
+                        confirmed=confirmed, lifetime_s=lifetime_s, dnet=dnet, dadr=dadr,
+                    )
+                    sock.sendto(encode_unicast_npdu(renew_npdu), (target_ip, target_port))
+                    next_renew = now + max(5.0, lifetime_s * 0.8)
+                sock.settimeout(min(0.25, max(0.05, end_at - now)))
+                try:
+                    data, (src_ip, src_port) = sock.recvfrom(4096)
+                except TimeoutError:
+                    continue
+                pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+                if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
+                    continue
+                npdu = bacnet.parse_npdu(pkt.npdu)
+                if npdu is None or npdu.network_message is not None:
+                    continue
+                apdu = bacnet.parse_apdu(npdu.payload)
+                if apdu is None:
+                    continue
+                is_unconf_cov = apdu.pdu_type == bacnet.PDU_UNCONFIRMED and apdu.service == 2
+                is_conf_cov = apdu.pdu_type == bacnet.PDU_CONFIRMED and apdu.service == 1
+                if is_unconf_cov or is_conf_cov:
+                    ev = decode_cov_notification(apdu.body)
+                    ev["src_ip"] = src_ip
+                    ev["ts_iso"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+                    events.append(ev)
+                    if is_conf_cov and apdu.invoke_id is not None:
+                        ack = b"\x01\x00" + bytes([0x20, apdu.invoke_id & 0xFF, 1])
+                        sock.sendto(encode_unicast_npdu(ack), (src_ip, src_port))
+                    if on_event is not None:
+                        on_event(ev)
+        finally:
+            try:
+                invoke_id = (invoke_id % 250) + 1
+                unsub_npdu = build_subscribe_cov(
+                    invoke_id, process_id, obj_type, instance,
+                    confirmed=confirmed, lifetime_s=0, dnet=dnet, dadr=dadr,
+                )
+                sock.sendto(encode_unicast_npdu(unsub_npdu), (target_ip, target_port))
+            except OSError:
+                pass
+    return events
+
+
+def poll_log(
+    target_ip: str,
+    points: list[tuple[int, int, int]],
+    out_path: str,
+    *,
+    interval_s: float = 5.0,
+    count: int | None = None,
+    fmt: str = "csv",
+    max_rows: int = 50000,
+    target_port: int = DEFAULT_BIP_PORT,
+    bind_ip: str = "0.0.0.0",
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+    read_fn=None,
+    sleep_fn=None,
+) -> int:
+    """Continuous headless trend logger writing CSV or JSONL with row-based rotation."""
+    import json
+    from pathlib import Path
+
+    do_read = read_fn or read_property
+    do_sleep = sleep_fn or time.sleep
+    base = Path(out_path)
+    part = 0
+    rows_in_file = 0
+    total_rows = 0
+
+    def _cur_path() -> Path:
+        if part == 0:
+            return base
+        return base.with_name(f"{base.stem}.{part}{base.suffix}")
+
+    def _open_file():
+        p = _cur_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        is_new = not p.exists() or p.stat().st_size == 0
+        fh = p.open("a", encoding="utf-8", newline="")
+        if fmt == "csv" and is_new:
+            headers = ["ts_iso"] + [f"{OBJECT_TYPE_NAMES.get(ot, ot)}_{inst}_p{pid}" for ot, inst, pid in points]
+            fh.write(",".join(headers) + "\n")
+        return fh
+
+    fh = _open_file()
+    try:
+        iteration = 0
+        while count is None or iteration < count:
+            if max_rows > 0 and rows_in_file >= max_rows:
+                fh.close()
+                part += 1
+                rows_in_file = 0
+                fh = _open_file()
+            ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+            vals: list[object] = []
+            row_dict: dict[str, object] = {"ts_iso": ts}
+            for ot, inst, pid in points:
+                key = f"{OBJECT_TYPE_NAMES.get(ot, ot)}_{inst}_p{pid}"
+                try:
+                    res = do_read(target_ip, ot, inst, pid, target_port=target_port, bind_ip=bind_ip, timeout=timeout, dnet=dnet, dadr=dadr)
+                    val = res.get("value") if res.get("ok") else None
+                except Exception:
+                    val = None
+                vals.append(val)
+                row_dict[key] = val
+            if fmt == "jsonl":
+                fh.write(json.dumps(row_dict) + "\n")
+            else:
+                fh.write(",".join([ts] + ["" if v is None else str(v) for v in vals]) + "\n")
+            fh.flush()
+            rows_in_file += 1
+            total_rows += 1
+            iteration += 1
+            if count is None or iteration < count:
+                do_sleep(interval_s)
+    finally:
+        fh.close()
+    return total_rows

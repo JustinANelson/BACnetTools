@@ -638,6 +638,16 @@ def _findings(r: dict, nodes: dict[int, _Node], cfg: AnalysisConfig) -> list[dic
                             f"({pfm['unanswered']} polls, highest address polled {max(mm.values(), default=0)}). "
                             "PFM rate is set by each master's Npoll (not Max_Master); look for a master with a "
                             "very low Npoll, a node that cannot find a successor, or a bus nearly empty of masters."))
+    max_active_mac = max(s["masters"], default=0)
+    est_mm = max(pfm["max_master_estimate"].values(), default=0)
+    if pfm["unanswered"] >= 20 and (est_mm - max_active_mac) >= 30:
+        rec_mm = min(127, max_active_mac + 2)
+        out.append(_finding(
+            "info",
+            "max-master-waste",
+            f"Max_Master appears set near {est_mm} while highest active master MAC is {max_active_mac} "
+            f"({pfm['unanswered']} unanswered PFM polls). Consider tightening Max_Master to {rec_mm} on all masters.",
+        ))
 
     for mac, d in r["devices"].items():
         if d["conflicting_instances"]:

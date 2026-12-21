@@ -1,6 +1,6 @@
 [project]
 name = "bacnet-tools"
-version = "0.2.0"
+version = "0.3.0"
 description = "Full BACnet/IP and BACnet MS/TP tooling suite (capture, analyze, compare, monitor, and active device)."
 readme = "README.md"
 license = {text = "MIT"}

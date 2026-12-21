@@ -74,12 +74,21 @@ PROP_VENDOR_IDENTIFIER = 120
 PROP_VENDOR_NAME = 121
 
 # BACnet services
+SVC_ACKNOWLEDGE_ALARM = 0
+SVC_GET_ALARM_SUMMARY = 3
 SVC_SUBSCRIBE_COV = 5
 SVC_READ_PROPERTY = 12
 SVC_READ_PROPERTY_MULTIPLE = 14
 SVC_WRITE_PROPERTY = 15
+SVC_WRITE_PROPERTY_MULTIPLE = 16
+SVC_DEVICE_COMM_CONTROL = 17
+SVC_REINITIALIZE_DEVICE = 20
+SVC_READ_RANGE = 26
+SVC_GET_EVENT_INFORMATION = 29
 UNCONF_I_AM = 0
+UNCONF_COV_NOTIFICATION = 2
 UNCONF_WHO_IS = 8
+SVC_CONFIRMED_COV_NOTIFICATION = 1
 
 # BACnet error classes & codes
 ERR_CLASS_OBJECT = 1
@@ -715,6 +724,121 @@ class VirtualDevice:
 
         return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_simple_ack(invoke_id, SVC_WRITE_PROPERTY))
 
+    def _apply_point_write(
+        self,
+        obj_type: int,
+        inst: int,
+        prop_id: int,
+        app_tag: int,
+        py_val,
+        priority: int | None,
+    ) -> tuple[int, int] | None:
+        pt = self.points.get((obj_type, inst))
+        if pt is None:
+            if obj_type == OBJ_DEVICE and inst == self.instance:
+                return (ERR_CLASS_PROPERTY, ERR_WRITE_ACCESS_DENIED)
+            return (ERR_CLASS_OBJECT, ERR_UNKNOWN_OBJECT)
+        if prop_id == PROP_OUT_OF_SERVICE:
+            if app_tag != 1:
+                return (ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE)
+            pt.out_of_service = bool(py_val)
+            return None
+        if prop_id != PROP_PRESENT_VALUE:
+            return (ERR_CLASS_PROPERTY, ERR_WRITE_ACCESS_DENIED)
+        if not pt.writable and not pt.out_of_service:
+            return (ERR_CLASS_PROPERTY, ERR_WRITE_ACCESS_DENIED)
+        if app_tag == 0:  # NULL -> relinquish priority slot
+            prio = priority or 16
+            pt.priority_array[prio - 1] = None
+            pt.value = pt.resolve_value()
+            return None
+        if pt.obj_type in ANALOG_TYPES:
+            if app_tag in (2, 3, 4, 5):
+                typed_val: float | int = float(py_val)
+            else:
+                return (ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE)
+        elif pt.obj_type in BINARY_TYPES:
+            if app_tag in (1, 2, 9):
+                typed_val = 1 if py_val else 0
+            else:
+                return (ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE)
+        else:  # MSV
+            if app_tag in (2, 9) and int(py_val) >= 1:
+                typed_val = int(py_val)
+            else:
+                return (ERR_CLASS_PROPERTY, ERR_VALUE_OUT_OF_RANGE)
+        if priority is not None:
+            pt.priority_array[priority - 1] = typed_val
+        else:
+            pt.priority_array[15] = typed_val
+        pt.value = pt.resolve_value()
+        return None
+
+    def _handle_write_property_multiple(self, apdu: bacnet.Apdu, src_mac: int) -> tuple[int, int, bytes]:
+        b = apdu.body
+        invoke_id = apdu.invoke_id or 0
+        i = 0
+        while i < len(b):
+            t_obj = _read_tag(b, i)
+            if t_obj is None or not t_obj[1] or t_obj[0] != 0 or t_obj[4] != 4:
+                return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+            oid = int.from_bytes(b[t_obj[3] : t_obj[3] + 4], "big")
+            obj_type, inst = oid >> 22, oid & 0x3FFFFF
+            i = t_obj[5]
+            t_open = _read_tag(b, i)
+            if t_open is None or not t_open[1] or t_open[0] != 1 or t_open[2] != 6:
+                return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+            i = t_open[5]
+            while i < len(b):
+                t_nxt = _read_tag(b, i)
+                if t_nxt is None:
+                    return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+                if t_nxt[1] and t_nxt[0] == 1 and t_nxt[2] == 7:
+                    i = t_nxt[5]
+                    break
+                if not t_nxt[1] or t_nxt[0] != 0:
+                    return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+                prop_id = int.from_bytes(b[t_nxt[3] : t_nxt[3] + t_nxt[4]], "big")
+                i = t_nxt[5]
+                t_maybe = _read_tag(b, i)
+                if t_maybe is not None and t_maybe[1] and t_maybe[0] == 1 and t_maybe[2] not in (6, 7):
+                    i = t_maybe[5]
+                    t_maybe = _read_tag(b, i)
+                if t_maybe is None or not t_maybe[1] or t_maybe[0] != 2 or t_maybe[2] != 6:
+                    return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+                val = _decode_app_value(b, t_maybe[5])
+                if val is None:
+                    return (
+                        DATA_NOT_EXPECTING_REPLY,
+                        src_mac,
+                        _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE),
+                    )
+                app_tag, py_val, after_val = val
+                t_close = _read_tag(b, after_val)
+                if t_close is None or not t_close[1] or t_close[0] != 2 or t_close[2] != 7:
+                    return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_reject(invoke_id, 4))
+                i = t_close[5]
+                priority: int | None = None
+                t_prio = _read_tag(b, i)
+                if t_prio is not None and t_prio[1] and t_prio[0] == 3 and t_prio[2] not in (6, 7):
+                    p_val = int.from_bytes(b[t_prio[3] : t_prio[3] + t_prio[4]], "big")
+                    if not 1 <= p_val <= 16:
+                        return (
+                            DATA_NOT_EXPECTING_REPLY,
+                            src_mac,
+                            _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, ERR_CLASS_PROPERTY, ERR_VALUE_OUT_OF_RANGE),
+                        )
+                    priority = p_val
+                    i = t_prio[5]
+                err = self._apply_point_write(obj_type, inst, prop_id, app_tag, py_val, priority)
+                if err is not None:
+                    return (
+                        DATA_NOT_EXPECTING_REPLY,
+                        src_mac,
+                        _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, err[0], err[1]),
+                    )
+        return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_simple_ack(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE))
+
     def handle_npdu_apdu(self, npdu: bacnet.Npdu, apdu: bacnet.Apdu, src_mac: int) -> tuple[int, int, bytes] | None:
         if npdu.network_message is not None:
             return None
@@ -729,6 +853,8 @@ class VirtualDevice:
                 return self._handle_read_property_multiple(apdu, src_mac)
             if apdu.service == SVC_WRITE_PROPERTY:
                 return self._handle_write_property(apdu, src_mac)
+            if apdu.service == SVC_WRITE_PROPERTY_MULTIPLE:
+                return self._handle_write_property_multiple(apdu, src_mac)
             return (
                 DATA_NOT_EXPECTING_REPLY,
                 src_mac,
@@ -1025,3 +1151,381 @@ def build_subscribe_cov(
     )
     npdu = b"\x01\x04" + bytes([0x00, 0x05, invoke_id & 0xFF, SVC_SUBSCRIBE_COV]) + body
     return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def _encode_typed_value(obj_type: int, prop_id: int, value, value_type: str | None = None) -> bytes:
+    vtype = (value_type or "").lower()
+    if vtype == "null" or value is None:
+        return encode_app_null()
+    if vtype == "bool" or isinstance(value, bool):
+        return encode_app_bool(bool(value))
+    if vtype == "enum" or (not vtype and obj_type in BINARY_TYPES and prop_id == PROP_PRESENT_VALUE):
+        return encode_app_enum(int(value))
+    if vtype == "unsigned" or (not vtype and obj_type == OBJ_MULTI_STATE_VALUE and prop_id == PROP_PRESENT_VALUE):
+        return encode_app_unsigned(int(value))
+    if vtype == "string" or isinstance(value, str):
+        return encode_app_string(str(value))
+    return encode_app_real(float(value))
+
+
+def build_write_property_multiple(
+    writes: list[tuple],
+    invoke_id: int = 1,
+    *,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a WritePropertyMultiple (confirmed service 16) NPDU.
+
+    Each item in `writes` is `(obj_type, instance, prop_id, value, value_type, priority)`.
+    """
+    grouped: dict[tuple[int, int], list[tuple]] = {}
+    for w in writes:
+        ot, inst, pid, val, vtype, prio = w
+        grouped.setdefault((int(ot), int(inst)), []).append((int(pid), val, vtype, prio))
+    body = bytearray()
+    for (ot, inst), items in grouped.items():
+        body += encode_ctx_object_id(0, ot, inst)
+        body += encode_ctx_open(1)
+        for pid, val, vtype, prio in items:
+            body += encode_ctx_unsigned(0, pid)
+            body += encode_ctx_open(2) + _encode_typed_value(ot, pid, val, vtype) + encode_ctx_close(2)
+            if prio is not None:
+                body += encode_ctx_unsigned(3, int(prio))
+        body += encode_ctx_close(1)
+    npdu = b"\x01\x04" + bytes([0x00, 0x05, invoke_id & 0xFF, SVC_WRITE_PROPERTY_MULTIPLE]) + bytes(body)
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_read_range(
+    obj_type: int,
+    instance: int,
+    prop_id: int = 131,  # log-buffer
+    invoke_id: int = 1,
+    *,
+    by_position: tuple[int, int] | None = (1, 10),
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a ReadRange (confirmed service 26) NPDU for TrendLog / buffer reads."""
+    body = bytearray(encode_ctx_object_id(0, obj_type, instance) + encode_ctx_unsigned(1, prop_id))
+    if by_position is not None:
+        ref_idx, count = by_position
+        # [3] byPosition: ReferenceIndex (Unsigned) + Count (Signed)
+        signed_bytes = int(count).to_bytes(2 if abs(int(count)) > 127 else 1, "big", signed=True)
+        body += encode_ctx_open(3) + encode_app_unsigned(int(ref_idx)) + _encode_tag_header(3, False, len(signed_bytes)) + signed_bytes + encode_ctx_close(3)
+    npdu = b"\x01\x04" + bytes([0x02, 0x75, invoke_id & 0xFF, SVC_READ_RANGE]) + bytes(body)
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_get_event_information(
+    invoke_id: int = 1,
+    *,
+    last_obj: tuple[int, int] | None = None,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a GetEventInformation (confirmed service 29) NPDU."""
+    body = encode_ctx_object_id(0, last_obj[0], last_obj[1]) if last_obj is not None else b""
+    npdu = b"\x01\x04" + bytes([0x02, 0x75, invoke_id & 0xFF, SVC_GET_EVENT_INFORMATION]) + body
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_get_alarm_summary(
+    invoke_id: int = 1,
+    *,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a GetAlarmSummary (confirmed service 3) NPDU."""
+    npdu = b"\x01\x04" + bytes([0x02, 0x75, invoke_id & 0xFF, SVC_GET_ALARM_SUMMARY])
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_acknowledge_alarm(
+    proc_id: int,
+    obj_type: int,
+    instance: int,
+    event_state: int,
+    source_name: str,
+    invoke_id: int = 1,
+    *,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build an AcknowledgeAlarm (confirmed service 0) NPDU."""
+    ts_placeholder = encode_ctx_open(0) + bytes([0x09, 0x00]) + encode_ctx_close(0)  # sequenceNumber=0
+    body = (
+        encode_ctx_unsigned(0, int(proc_id))
+        + encode_ctx_object_id(1, int(obj_type), int(instance))
+        + encode_ctx_bytes(2, bytes([int(event_state) & 0xFF]))
+        + encode_ctx_open(3) + ts_placeholder + encode_ctx_close(3)
+        + encode_ctx_bytes(4, b"\x00" + str(source_name).encode("utf-8"))
+        + encode_ctx_open(5) + ts_placeholder + encode_ctx_close(5)
+    )
+    npdu = b"\x01\x04" + bytes([0x00, 0x05, invoke_id & 0xFF, SVC_ACKNOWLEDGE_ALARM]) + body
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_reinitialize_device(
+    state: int,
+    invoke_id: int = 1,
+    password: str | None = None,
+    *,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a ReinitializeDevice (confirmed service 20) NPDU.
+
+    state: 0=coldstart, 1=warmstart, 2=startbackup, 3=endbackup,
+           4=startrestore, 5=endrestore, 6=abortrestore
+    """
+    if not 0 <= int(state) <= 6:
+        raise ValueError(f"invalid reinitialized-state: {state}")
+    body = encode_ctx_bytes(0, bytes([int(state)]))
+    if password is not None:
+        body += encode_ctx_bytes(1, b"\x00" + str(password).encode("utf-8"))
+    npdu = b"\x01\x04" + bytes([0x00, 0x05, invoke_id & 0xFF, SVC_REINITIALIZE_DEVICE]) + body
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def build_device_comm_control(
+    enable_disable: int,
+    invoke_id: int = 1,
+    *,
+    time_duration: int | None = None,
+    password: str | None = None,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes:
+    """Build a DeviceCommunicationControl (confirmed service 17) NPDU.
+
+    enable_disable: 0=enable, 1=disable, 2=disable-initiation
+    """
+    if int(enable_disable) not in (0, 1, 2):
+        raise ValueError(f"invalid enable-disable value: {enable_disable}")
+    body = b""
+    if time_duration is not None:
+        body += encode_ctx_unsigned(0, int(time_duration))
+    body += encode_ctx_bytes(1, bytes([int(enable_disable)]))
+    if password is not None:
+        body += encode_ctx_bytes(2, b"\x00" + str(password).encode("utf-8"))
+    npdu = b"\x01\x04" + bytes([0x00, 0x05, invoke_id & 0xFF, SVC_DEVICE_COMM_CONTROL]) + body
+    return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
+
+
+def decode_cov_notification(apdu_body: bytes) -> dict:
+    """Decode a Confirmed/Unconfirmed COVNotification body."""
+    b = apdu_body
+    i = 0
+    out: dict = {"process_id": None, "device_instance": None, "object": None, "time_remaining": None, "values": {}}
+    while i < len(b):
+        t = _read_tag(b, i)
+        if t is None:
+            break
+        tag_num, is_ctx, lvt, val_off, val_len, next_off = t
+        if is_ctx and tag_num == 0 and lvt not in (6, 7):
+            out["process_id"] = int.from_bytes(b[val_off : val_off + val_len], "big")
+            i = next_off
+        elif is_ctx and tag_num == 1 and val_len == 4:
+            oid = int.from_bytes(b[val_off : val_off + 4], "big")
+            out["device_instance"] = oid & 0x3FFFFF
+            i = next_off
+        elif is_ctx and tag_num == 2 and val_len == 4:
+            oid = int.from_bytes(b[val_off : val_off + 4], "big")
+            out["object"] = f"{OBJECT_TYPE_NAMES.get(oid >> 22, f'type-{oid >> 22}')},{oid & 0x3FFFFF}"
+            i = next_off
+        elif is_ctx and tag_num == 3 and lvt not in (6, 7):
+            out["time_remaining"] = int.from_bytes(b[val_off : val_off + val_len], "big")
+            i = next_off
+        elif is_ctx and tag_num == 4 and lvt == 6:
+            i = next_off
+            while i < len(b):
+                tc = _read_tag(b, i)
+                if tc is None or (tc[1] and tc[0] == 4 and tc[2] == 7):
+                    if tc:
+                        i = tc[5]
+                    break
+                if tc[1] and tc[0] == 0:
+                    pid = int.from_bytes(b[tc[3] : tc[3] + tc[4]], "big")
+                    i = tc[5]
+                    t_open = _read_tag(b, i)
+                    if t_open and t_open[1] and t_open[0] == 2 and t_open[2] == 6:
+                        i = t_open[5]
+                        dv = _decode_app_value(b, i)
+                        if dv is not None:
+                            out["values"][pid] = dv[1]
+                            i = dv[2]
+                        t_end = _read_tag(b, i)
+                        if t_end and t_end[1] and t_end[0] == 2 and t_end[2] == 7:
+                            i = t_end[5]
+                    else:
+                        i = tc[5]
+                else:
+                    i = tc[5]
+        else:
+            i = next_off
+    return out
+
+
+def decode_read_range_ack(apdu_body: bytes) -> dict:
+    """Decode a ReadRange ComplexAck body."""
+    b = apdu_body
+    i = 0
+    out: dict = {"object": None, "property": None, "result_flags": [], "item_count": 0, "items": []}
+    while i < len(b):
+        t = _read_tag(b, i)
+        if t is None:
+            break
+        tag_num, is_ctx, lvt, val_off, val_len, next_off = t
+        if is_ctx and tag_num == 0 and val_len == 4:
+            oid = int.from_bytes(b[val_off : val_off + 4], "big")
+            out["object"] = f"{OBJECT_TYPE_NAMES.get(oid >> 22, f'type-{oid >> 22}')},{oid & 0x3FFFFF}"
+            i = next_off
+        elif is_ctx and tag_num == 1 and lvt not in (6, 7):
+            out["property"] = int.from_bytes(b[val_off : val_off + val_len], "big")
+            i = next_off
+        elif is_ctx and tag_num == 3 and val_len >= 2:
+            unused = b[val_off]
+            bits = b[val_off + 1]
+            names = ("first_item", "last_item", "more_items")
+            out["result_flags"] = [names[k] for k in range(3) if (k < 8 - unused) and (bits & (0x80 >> k))]
+            i = next_off
+        elif is_ctx and tag_num == 4 and lvt not in (6, 7):
+            out["item_count"] = int.from_bytes(b[val_off : val_off + val_len], "big")
+            i = next_off
+        elif is_ctx and tag_num == 5 and lvt == 6:
+            i = next_off
+            while i < len(b):
+                tc = _read_tag(b, i)
+                if tc is None or (tc[1] and tc[0] == 5 and tc[2] == 7):
+                    if tc:
+                        i = tc[5]
+                    break
+                dv = _decode_app_value(b, i)
+                if dv is None:
+                    i = tc[5]
+                    continue
+                out["items"].append(dv[1])
+                i = dv[2]
+        else:
+            i = next_off
+    return out
+
+
+def decode_event_summary(apdu_body: bytes) -> list[dict]:
+    """Decode a GetEventInformation or GetAlarmSummary ComplexAck body."""
+    b = apdu_body
+    i = 0
+    items: list[dict] = []
+    # Skip optional opening tag [0] used by GetEventInformation
+    t_first = _read_tag(b, i)
+    if t_first and t_first[1] and t_first[0] == 0 and t_first[2] == 6:
+        i = t_first[5]
+    event_state_names = {0: "normal", 1: "fault", 2: "offnormal", 3: "high-limit", 4: "low-limit", 5: "life-safety-alarm"}
+    while i < len(b):
+        tc = _read_tag(b, i)
+        if tc is None or (tc[1] and tc[0] == 0 and tc[2] == 7):
+            break
+        # Object ID: app tag 12 (GetAlarmSummary) or ctx tag 0 (GetEventInformation)
+        if (not tc[1] and tc[0] == 12 and tc[4] == 4) or (tc[1] and tc[0] == 0 and tc[4] == 4):
+            oid = int.from_bytes(b[tc[3] : tc[3] + 4], "big")
+            entry: dict = {
+                "object": f"{OBJECT_TYPE_NAMES.get(oid >> 22, f'type-{oid >> 22}')},{oid & 0x3FFFFF}",
+                "obj_type": oid >> 22,
+                "instance": oid & 0x3FFFFF,
+                "event_state": "unknown",
+                "acknowledged": None,
+            }
+            i = tc[5]
+            t_state = _read_tag(b, i)
+            if t_state and t_state[4] >= 1 and ((not t_state[1] and t_state[0] == 9) or (t_state[1] and t_state[0] == 1)):
+                es = int.from_bytes(b[t_state[3] : t_state[3] + t_state[4]], "big")
+                entry["event_state"] = event_state_names.get(es, f"state-{es}")
+                i = t_state[5]
+            t_ack = _read_tag(b, i)
+            if t_ack and t_ack[4] >= 2 and ((not t_ack[1] and t_ack[0] == 8) or (t_ack[1] and t_ack[0] == 2)):
+                bits = b[t_ack[3] + 1]
+                entry["acknowledged"] = {
+                    "to_offnormal": bool(bits & 0x80),
+                    "to_fault": bool(bits & 0x40),
+                    "to_normal": bool(bits & 0x20),
+                }
+                i = t_ack[5]
+            items.append(entry)
+        else:
+            i = tc[5]
+    return items
+
+
+def decode_schedule_value(raw: bytes) -> dict:
+    """Decode a BACnet Schedule weekly-schedule payload into per-day event lists."""
+    days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    out: dict[str, list[dict]] = {d: [] for d in days}
+    i = 0
+    day_idx = 0
+    while i < len(raw) and day_idx < 7:
+        t = _read_tag(raw, i)
+        if t is None:
+            break
+        if t[1] and t[0] == 0 and t[2] == 6:  # opening [0] for a day's SequenceOf TimeValue
+            i = t[5]
+            events: list[dict] = []
+            while i < len(raw):
+                tc = _read_tag(raw, i)
+                if tc is None:
+                    break
+                if tc[1] and tc[0] == 0 and tc[2] == 7:
+                    i = tc[5]
+                    break
+                if not tc[1] and tc[0] == 11 and tc[4] == 4:  # Time app tag
+                    hh, mm, ss, hs = raw[tc[3] : tc[3] + 4]
+                    t_str = f"{hh:02d}:{mm:02d}:{ss:02d}.{hs:02d}"
+                    i = tc[5]
+                    dv = _decode_app_value(raw, i)
+                    if dv is not None:
+                        events.append({"time": t_str, "value": dv[1]})
+                        i = dv[2]
+                else:
+                    i = tc[5]
+            out[days[day_idx]] = events
+            day_idx += 1
+        else:
+            i = t[5]
+    return out
+
+
+def decode_calendar_value(raw: bytes) -> list[dict]:
+    """Decode a BACnet Calendar date-list payload into date/range/weekNday entries."""
+    entries: list[dict] = []
+    i = 0
+    while i < len(raw):
+        t = _read_tag(raw, i)
+        if t is None:
+            break
+        tag_num, is_ctx, lvt, val_off, val_len, next_off = t
+        if is_ctx and tag_num == 0 and val_len == 4:  # Date
+            y, m, d, dow = raw[val_off : val_off + 4]
+            entries.append({"type": "date", "year": None if y == 0xFF else 1900 + y, "month": None if m == 0xFF else m, "day": None if d == 0xFF else d, "dow": None if dow == 0xFF else dow})
+            i = next_off
+        elif is_ctx and tag_num == 1 and lvt == 6:  # DateRange
+            i = next_off
+            dates: list[str] = []
+            while i < len(raw):
+                tc = _read_tag(raw, i)
+                if tc is None or (tc[1] and tc[0] == 1 and tc[2] == 7):
+                    if tc:
+                        i = tc[5]
+                    break
+                if tc[4] == 4:
+                    y, m, d, _ = raw[tc[3] : tc[3] + 4]
+                    dates.append(f"{'*' if y == 0xFF else 1900 + y}-{m:02d}-{d:02d}")
+                i = tc[5]
+            entries.append({"type": "date_range", "start": dates[0] if dates else None, "end": dates[1] if len(dates) > 1 else None})
+        elif is_ctx and tag_num == 2 and val_len == 3:  # WeekNDay
+            m, w, dow = raw[val_off : val_off + 3]
+            entries.append({"type": "week_n_day", "month": m, "week": w, "dow": dow})
+            i = next_off
+        else:
+            i = next_off
+    return entries

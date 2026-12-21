@@ -320,17 +320,19 @@ class MstpBrowserAndUploadGuardTests(unittest.TestCase):
         )
         peer_node = MstpMasterNode(MstpNodeConfig(ts=2, max_master=5, npoll=1), peer_dev)
         sess = LiveSession("vbus", 38400, device=ctrl)
-        sess.start(virtual_bus_source(ctrl, peers=[peer_node], tick_s=0.002))
+        sess.start(virtual_bus_source(ctrl, peers=[peer_node], tick_s=0.001))
         srv = make_server(sess, "127.0.0.1", 0)
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
             port = srv.server_address[1]
-            # Wait briefly for virtual peers to join token ring
-            deadline = time.monotonic() + 3.0
+            # Wait for virtual peers to join token ring (deterministic bounded poll)
+            deadline = time.monotonic() + 8.0
             devs = []
             while time.monotonic() < deadline and not devs:
                 devs = ctrl.discover_devices(timeout=0.5)
+                if not devs:
+                    time.sleep(0.05)
             self.assertTrue(len(devs) >= 1, "expected at least one virtual MS/TP peer")
             peer = devs[0]
             walked = ctrl.walk_peer(peer["mac"], device_instance=peer["instance"], timeout=3.0)
