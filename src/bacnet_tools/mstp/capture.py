@@ -10,9 +10,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from ..pcapio import encode_pcap
 from .framer import StreamFramer
 from .serial_io import open_serial_port
-from ..pcapio import encode_pcap
 
 
 def capture_serial(port: str, baud: int, out_path: str | Path, duration_s: float | None = None,

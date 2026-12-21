@@ -22,7 +22,6 @@ from bacnet_tools.device import (
     VirtualDevice,
     build_subscribe_cov,
     build_write_property,
-    decode_client_response,
 )
 from bacnet_tools.web import WorkbenchManager, make_server
 

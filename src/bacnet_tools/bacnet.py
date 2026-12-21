@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .vendors import VENDOR_NAMES  # noqa: F401  (re-exported for compatibility)
+
 CONFIRMED_SERVICES = {
     0: "AcknowledgeAlarm", 1: "ConfirmedCOVNotification", 2: "ConfirmedEventNotification",
     3: "GetAlarmSummary", 4: "GetEnrollmentSummary", 5: "SubscribeCOV", 6: "AtomicReadFile",
@@ -25,8 +27,6 @@ UNCONFIRMED_SERVICES = {
 PDU_CONFIRMED, PDU_UNCONFIRMED, PDU_SIMPLE_ACK, PDU_COMPLEX_ACK = 0, 1, 2, 3
 PDU_SEGMENT_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT = 4, 5, 6, 7
 RESPONSE_PDUS = frozenset({PDU_SIMPLE_ACK, PDU_COMPLEX_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT})
-
-from .vendors import VENDOR_NAMES  # noqa: F401  (re-exported for compatibility)
 
 
 @dataclass(frozen=True)

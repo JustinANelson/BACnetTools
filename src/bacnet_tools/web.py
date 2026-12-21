@@ -17,7 +17,6 @@ from urllib.parse import parse_qs, urlparse
 from . import bacnet
 from .bip.analysis import BipAnalysisConfig, analyze_bip
 from .bip.bvlc import DEFAULT_BIP_PORT
-from .bip.compare import compare_bip
 from .bip.client import (
     discover_routers,
     discover_with_meta,
@@ -31,6 +30,7 @@ from .bip.client import (
     write_property,
     write_property_multiple,
 )
+from .bip.compare import compare_bip
 from .bip.live import BipDeviceController, BipLiveSession, udp_source, virtual_lan_source
 from .bip.scenarios import BIP_SCENARIOS
 from .bip.sim import simulate_bip

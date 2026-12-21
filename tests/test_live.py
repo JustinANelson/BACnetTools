@@ -17,9 +17,9 @@ from bacnet_tools.decode import decode
 from bacnet_tools.mstp.frames import DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY, TOKEN, build_frame, decode_frame
 from bacnet_tools.mstp.live import LiveSession, replay_source
 from bacnet_tools.mstp.monitor import TrafficLog
-from bacnet_tools.pcapio import encode_pcap, parse_capture_bytes
 from bacnet_tools.mstp.scenarios import mixed_vendor
 from bacnet_tools.mstp.sim import simulate
+from bacnet_tools.pcapio import encode_pcap, parse_capture_bytes
 from bacnet_tools.web import make_server
 
 OBJ_AI1 = ((0 << 22) | 1).to_bytes(4, "big")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 DIFF_FIELDS = ("present_value", "relinquish_default", "out_of_service", "active_priority")
 
 

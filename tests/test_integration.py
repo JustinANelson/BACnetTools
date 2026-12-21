@@ -11,10 +11,10 @@ from pathlib import Path
 from bacnet_tools import cli
 from bacnet_tools.mstp.analysis import AnalysisConfig, analyze
 from bacnet_tools.mstp.compare import compare, render_compare
-from bacnet_tools.pcapio import encode_pcap, parse_capture_bytes
 from bacnet_tools.mstp.report import frames_csv, render_text, timeline_csv
 from bacnet_tools.mstp.scenarios import mixed_vendor, siemens_only
 from bacnet_tools.mstp.sim import SimConfig, SimNode, simulate
+from bacnet_tools.pcapio import encode_pcap, parse_capture_bytes
 
 CFG = AnalysisConfig(vendor_names={7: "Siemens", 2: "Trane", 140: "Viconics"})
 
@@ -176,9 +176,9 @@ class ReportAndCliTests(unittest.TestCase):
         self.assertEqual(self.run_cli("analyze", junk, "--group", "oops")[0], 2)
 
     def test_strict_exit_code_on_critical(self):
+        from bacnet_tools import bacnet
         from bacnet_tools.pcapio import write_pcap
         from tests.test_analysis import Bus, ring_cycles
-        from bacnet_tools import bacnet
 
         b = Bus()
         ring_cycles(b, [1, 2], 3)

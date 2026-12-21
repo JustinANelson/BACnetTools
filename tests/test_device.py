@@ -26,9 +26,9 @@ from bacnet_tools.device import (
     build_who_is,
     build_write_property,
     decode_client_response,
+    encode_ctx_close,
     encode_ctx_object_id,
     encode_ctx_open,
-    encode_ctx_close,
     encode_ctx_unsigned,
 )
 from bacnet_tools.mstp.frames import (
@@ -37,7 +37,6 @@ from bacnet_tools.mstp.frames import (
     DATA_NOT_EXPECTING_REPLY,
     POLL_FOR_MASTER,
     REPLY_POSTPONED,
-    REPLY_TO_POLL_FOR_MASTER,
     TOKEN,
     build_frame,
     decode_frame,

@@ -28,7 +28,6 @@ from .analysis import BipAnalysisConfig, analyze_bip
 from .bvlc import (
     DEFAULT_BIP_PORT,
     ORIGINAL_BROADCAST_NPDU,
-    ORIGINAL_UNICAST_NPDU,
     BipPacket,
     decode_bvlc,
     encode_broadcast_npdu,

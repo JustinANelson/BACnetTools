@@ -15,9 +15,7 @@ from .. import bacnet
 from .bvlc import (
     BVLC_NAMES,
     BVLC_RESULT,
-    DISTRIBUTE_BROADCAST_TO_NETWORK,
     FORWARDED_NPDU,
-    ORIGINAL_BROADCAST_NPDU,
     ORIGINAL_UNICAST_NPDU,
     REGISTER_FOREIGN_DEVICE,
     BipPacket,

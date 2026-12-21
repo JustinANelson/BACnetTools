@@ -33,14 +33,24 @@ from ..device import (
     PROP_VENDOR_NAME,
     SVC_READ_PROPERTY_MULTIPLE,
     WRITABLE_OBJECT_TYPES,
+    build_acknowledge_alarm,
+    build_device_comm_control,
+    build_get_alarm_summary,
+    build_get_event_information,
     build_read_property,
     build_read_property_multiple,
+    build_read_range,
+    build_reinitialize_device,
     build_subscribe_cov,
     build_time_sync,
     build_who_has,
     build_who_is,
     build_write_property,
+    build_write_property_multiple,
     decode_client_response,
+    decode_cov_notification,
+    decode_event_summary,
+    decode_read_range_ack,
     decode_rpm_ack,
     parse_i_have,
 )
@@ -58,18 +68,6 @@ from .bvlc import (
     encode_register_foreign_device,
     encode_unicast_npdu,
     encode_write_bdt,
-)
-from ..device import (
-    build_acknowledge_alarm,
-    build_device_comm_control,
-    build_get_alarm_summary,
-    build_get_event_information,
-    build_read_range,
-    build_reinitialize_device,
-    build_write_property_multiple,
-    decode_cov_notification,
-    decode_event_summary,
-    decode_read_range_ack,
 )
 
 

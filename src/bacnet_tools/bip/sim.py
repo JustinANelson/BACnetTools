@@ -11,11 +11,6 @@ from dataclasses import dataclass, field
 from .. import bacnet
 from ..device import OBJ_ANALOG_INPUT, _encode_error, build_read_property, build_who_is
 from .bvlc import (
-    BVLC_RESULT,
-    FORWARDED_NPDU,
-    ORIGINAL_BROADCAST_NPDU,
-    ORIGINAL_UNICAST_NPDU,
-    REGISTER_FOREIGN_DEVICE,
     BipPacket,
     decode_bvlc,
     encode_broadcast_npdu,

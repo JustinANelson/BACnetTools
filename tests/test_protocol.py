@@ -5,8 +5,8 @@ import unittest
 
 from bacnet_tools import bacnet
 from bacnet_tools.mstp.crc import _data_step, _header_step, data_crc, header_crc
-from bacnet_tools.mstp.frames import TOKEN, build_frame, decode_frame, wire_bytes_for
 from bacnet_tools.mstp.framer import StreamFramer
+from bacnet_tools.mstp.frames import TOKEN, build_frame, decode_frame, wire_bytes_for
 
 
 class CrcTests(unittest.TestCase):

@@ -30,7 +30,6 @@ from bacnet_tools.bip.live import BipDeviceController, BipLiveSession, udp_devic
 from bacnet_tools.device import (
     OBJ_ANALOG_VALUE,
     OBJ_BINARY_VALUE,
-    OBJ_DEVICE,
     OBJ_MULTI_STATE_VALUE,
     PROP_ACTIVE_TEXT,
     PROP_INACTIVE_TEXT,

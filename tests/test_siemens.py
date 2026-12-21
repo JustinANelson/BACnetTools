@@ -2,7 +2,6 @@
 
 import contextlib
 import io
-import json
 import socket
 import struct
 import tempfile

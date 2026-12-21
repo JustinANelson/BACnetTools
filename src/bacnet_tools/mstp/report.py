@@ -35,7 +35,7 @@ def render_text(r: dict) -> str:
     L.append(f"masters seen ({s['master_count']}): {s['masters']}")
     rot = tok["rotation_ms"]
     L.append(
-        f"token rotation ms (min/p50/p95/max): "
+        "token rotation ms (min/p50/p95/max): "
         + (f"{rot['min']:g}/{rot['p50']:g}/{rot['p95']:g}/{rot['max']:g}" if rot.get("n") else "n/a")
         + f"   failed passes {tok['failed_passes']}   retries {tok['token_retries']}   "
         f"ring changes {tok['ring_changes']}"

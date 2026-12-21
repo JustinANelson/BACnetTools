@@ -11,7 +11,6 @@ import time
 from collections import deque
 from dataclasses import replace
 
-from .analysis import AnalysisConfig, analyze
 from .. import bacnet
 from ..decode import PROPERTIES
 from ..device import (
@@ -39,11 +38,12 @@ from ..device import (
     BacnetPoint,
     VirtualDevice,
 )
+from ..pcapio import encode_pcap, read_capture
+from .analysis import AnalysisConfig, analyze
 from .framer import StreamFramer
 from .frames import MstpFrame, decode_frame
 from .monitor import TrafficLog
 from .mstp_node import MstpMasterNode, MstpNodeConfig
-from ..pcapio import encode_pcap, read_capture
 
 EXPORT_FRAMES = 100_000  # raw frames kept for pcap export / --record
 
