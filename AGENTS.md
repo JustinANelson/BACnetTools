@@ -17,7 +17,7 @@ Full BACnet/IP (Annex J BVLC/UDP) and BACnet MS/TP (RS-485) tooling suite: captu
 - **Run the tool**: `$env:PYTHONPATH="src"; python -m bacnet_tools --help`
 
 ## Environment & CLI Tooling on PATH
-The local Windows environment includes standard Unix, AST, and process utilities on `PATH` (`C:\Users\jnels\.local\bin`):
+The local Windows environment includes standard Unix, AST, and process utilities on `PATH` (`%USERPROFILE%\.local\bin`):
 - **Code & AST Search**: `rg` (ripgrep), `fd`, `ast-grep` (`sg`), `jq`, `tree`
 - **Process & Port Management**: `pkill`, `pgrep`, `killall`, `lsof` (e.g., `lsof -i :3000`, `lsof -ti :3000`), `fuser` (e.g., `fuser -k 3000/tcp`)
 - **POSIX Text & File Utilities**: `grep`, `sed`, `awk`, `head`, `tail`, `wc`, `xargs`, `touch`, `which`, `patch`, `cut`, `tr`, `uniq`, `tee`, `realpath`, `sh`, `bash`

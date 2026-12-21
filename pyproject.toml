@@ -2,8 +2,30 @@
 name = "bacnet-tools"
 version = "0.2.0"
 description = "Full BACnet/IP and BACnet MS/TP tooling suite (capture, analyze, compare, monitor, and active device)."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Justin A. Nelson"}]
+keywords = ["bacnet", "bacnet-ip", "mstp", "hvac", "building-automation", "pcap", "wireshark", "rs485"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Networking :: Monitoring",
+]
 requires-python = ">=3.10"
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/JustinANelson/BACnetTools"
+Repository = "https://github.com/JustinANelson/BACnetTools"
+Issues = "https://github.com/JustinANelson/BACnetTools/issues"
 
 [project.optional-dependencies]
 capture = ["pyserial>=3.5"]

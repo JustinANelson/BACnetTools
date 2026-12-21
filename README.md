@@ -1,18 +1,59 @@
 # BACnetTools
 
+[![CI](https://github.com/JustinANelson/BACnetTools/actions/workflows/ci.yml/badge.svg)](https://github.com/JustinANelson/BACnetTools/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
 Full **BACnet/IP** (Annex J BVLC/UDP) and **BACnet MS/TP** (RS-485) tooling suite:
 capture, analyze, compare, live web/terminal monitor, client discovery/read/write/walk,
 and active virtual BACnet devices.
 
-Pure Python (3.10+), standard library only. `pyserial` is needed only for optional live RS-485 MS/TP serial capture/device commands.
+Pure Python (3.10+), **standard library only**. `pyserial` is optional and needed only for live RS-485 MS/TP serial capture/device commands.
+
+## Features
+
+- **BACnet/IP (Annex J BVLC/UDP)**: BVLC codec (`0x00`–`0x0B`), Ethernet/VLAN/Raw/SLL/Null pcap/pcapng parsing and pcap export, analysis (duplicate device instances, BVLC NAKs, broadcast storms, unanswered requests, app latency), UDP client (`discover`, `read`, `write`, `walk`, `bdt`, `fdt` with routed `DNET`/`DADR` support), and live UDP/virtual-LAN monitor & virtual device.
+- **BACnet MS/TP (RS-485)**: Annex G CRCs, frame codec, stream framer, pcap/pcapng I/O (linktype 165), token/PFM/DER/CRC/vendor-group analysis, live serial monitor, and active `MstpMasterNode` + `VirtualDevice`.
+- **Siemens APOGEE P1 & P2**: Protocol parsing and adapters for Siemens P1 (FLN) and P2 (BLN/ALN) networks.
+- **Field Workbench Web UI**: Local browser-based workbench (`ui --open` or `BACnetTools.bat`) with portable HTML reports and JSON snapshots.
+- **Seeded Simulators & Comparison**: Deterministic synthetic captures (`siemens-only`, `mixed-vendor`, `bip-clean`, `bip-broadcast-storm`, `bip-bbmd-trouble`) for hardware-free testing, training, and side-by-side capture diffs.
+
+## Installation
+
+```bash
+git clone https://github.com/JustinANelson/BACnetTools.git
+cd BACnetTools
+
+# Editable install (zero runtime dependencies)
+pip install -e .
+
+# Optional: live RS-485 MS/TP serial capture / device support
+pip install -e ".[capture]"
+
+# Optional: development tools (ruff)
+pip install -e ".[dev]"
+```
+
+Or run directly from the checkout without installing:
+
+```powershell
+# PowerShell
+$env:PYTHONPATH = "src"
+python -m bacnet_tools --help
+```
+
+```bash
+# POSIX / bash
+PYTHONPATH=src python -m bacnet_tools --help
+```
 
 ## Quickstart
 
 ```powershell
-cd C:\Users\jnels\Projects\BACnetTools
+# PowerShell (omit PYTHONPATH step if installed via pip)
 $env:PYTHONPATH = "src"
 
-# Launch the Field Workbench UI (or double-click BACnetTools.bat)
+# Launch the Field Workbench UI (or double-click BACnetTools.bat on Windows)
 python -m bacnet_tools ui --open
 
 # Field-tech 5-command shortcuts
@@ -51,7 +92,22 @@ python -m bacnet_tools ip device --sim-peers --open
 python scripts/check.py
 ```
 
+```bash
+# POSIX / bash equivalent
+PYTHONPATH=src python -m bacnet_tools ui --open
+PYTHONPATH=src python -m bacnet_tools analyze capture.pcapng --json out.json
+PYTHONPATH=src python -m bacnet_tools simulate --scenario bip-clean --out bip_a.pcap
+PYTHONPATH=src python -m bacnet_tools simulate --scenario bip-broadcast-storm --out bip_b.pcap
+PYTHONPATH=src python -m bacnet_tools compare bip_a.pcap bip_b.pcap
+python scripts/check.py
+```
+
+## Field Safety Notice
+
+Active commands (`set`, `release`, `ip write`, `mstp device`, `ip device`) send live BACnet traffic that can modify real BAS/HVAC controllers or bus token passing. Only run active commands on authorized networks and test offline first with the built-in seeded simulators. See [SECURITY.md](./SECURITY.md) for full safety and reporting guidance.
+
 ## Documentation
+
 - **[docs/FIELD_TECH_GUIDE.md](./docs/FIELD_TECH_GUIDE.md)** - DDC startup & troubleshooting cheat sheet
 - **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** - Module boundaries and pure/adapter separation
 - **[docs/DESIGN.md](./docs/DESIGN.md)** - Design pillars and roadmap
@@ -59,4 +115,12 @@ python scripts/check.py
 - **[docs/SIEMENS_P1_P2.md](./docs/SIEMENS_P1_P2.md)** - Siemens APOGEE P1 (FLN) & P2 (BLN/ALN) tooling
 - **[docs/CAPTURE_GUIDE.md](./docs/CAPTURE_GUIDE.md)** - Getting a trustworthy MS/TP capture
 - **[docs/ANALYSIS_GUIDE.md](./docs/ANALYSIS_GUIDE.md)** - MS/TP metric meanings and symptom -> cause table
+- **[docs/AGENT_GUIDE.md](./docs/AGENT_GUIDE.md)** - Agentic LLM development guide
+- **[CONTRIBUTING.md](./CONTRIBUTING.md)** - Setup, testing, architecture rules, and PR checklist
+- **[CHANGELOG.md](./CHANGELOG.md)** - Release history
+- **[SECURITY.md](./SECURITY.md)** - Vulnerability reporting and field safety notice
 - **[AGENTS.md](./AGENTS.md)** - Agentic guidelines and verification commands
+
+## License
+
+Released under the [MIT License](./LICENSE).

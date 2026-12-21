@@ -32,7 +32,7 @@ This project is structured for high-velocity, high-reliability pair programming 
 ---
 
 ## 3. Useful CLI Utilities Installed on Windows
-All of the following tools are installed natively in `C:\Users\jnels\.local\bin` and available in PowerShell, CMD, and Bash:
+All of the following tools are installed natively in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) and available in PowerShell, CMD, and Bash:
 - **Search & JSON**: `rg`, `fd`, `ast-grep`, `jq`, `tree`
 - **Process Management**:
   - `pgrep -af node` â€” list running node processes with full command lines
