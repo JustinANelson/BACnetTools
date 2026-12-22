@@ -163,8 +163,23 @@ function setStatus(text, err) {
   s.className = err ? "status-pill err" : "status-pill";
 }
 
+// State-changing requests carry a per-run token that other web sites cannot read.
+let apiToken = null;
+async function apiFetch(url, options) {
+  const send = async () => {
+    if (!apiToken) apiToken = (await (await fetch("/api/token")).json()).token;
+    return fetch(url, { ...options, headers: { ...options.headers, "X-BACnet-Token": apiToken } });
+  };
+  let res = await send();
+  if (res.status === 403) {
+    const err = (await res.clone().json()).error || "";
+    if (err.includes("X-BACnet-Token")) { apiToken = null; res = await send(); } // server was restarted
+  }
+  return res;
+}
+
 async function postJson(url, body) {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -525,7 +540,7 @@ async function uploadPcapFile(file) {
   if (!file) return;
   const baud = +$("an-baud").value || 38400;
   const buf = await file.arrayBuffer();
-  const res = await fetch(`/api/analyze/upload?baud=${baud}&label=${encodeURIComponent(file.name)}`, {
+  const res = await apiFetch(`/api/analyze/upload?baud=${baud}&label=${encodeURIComponent(file.name)}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: buf,
@@ -629,6 +644,10 @@ async function walkSelectedDevice() {
   if (r.error) { $("exp-msg").textContent = r.error; $("exp-output").textContent = r.error; showToast(r.error, "err"); return; }
   walkedDevice = r.device;
   $("exp-msg").textContent = `${walkedDevice.name || "Device"}: ${walkedDevice.objects.length} objects`;
+  if ((walkedDevice.warnings || []).length) {
+    $("exp-msg").textContent += ` - INCOMPLETE: ${walkedDevice.warnings.join("; ")}`;
+    showToast("Point list is incomplete", "warn");
+  }
   renderObjectTree();
 }
 
@@ -788,6 +807,10 @@ if ($("exp-diff-btn")) {
     const changes = d.changes || [];
     $("exp-msg").textContent = changes.length ? `${changes.length} change(s) detected` : "No changes since snapshot";
     showToast(changes.length ? `${changes.length} change(s) found` : "No changes since snapshot", changes.length ? "warn" : "ok");
+    if ((d.warnings || []).length) {
+      $("exp-msg").textContent += ` - ${d.warnings.join("; ")}`;
+      showToast("Comparison used an incomplete snapshot", "warn");
+    }
     $("exp-output").textContent = JSON.stringify(d, null, 2);
   };
 }
@@ -1058,15 +1081,29 @@ if ($("safe-mode")) {
   });
 }
 
+let activeOverrides = [];
+function describeOverride(e) {
+  const where = e.transport === "mstp" ? `MAC ${e.target}` : e.target + (e.dnet !== null ? ` net ${e.dnet}:${e.dadr}` : "");
+  const what = e.priority === null ? "out of service" : `= ${e.new_value} @ P${e.priority}`;
+  return `${where}  ${e.type_name},${e.instance}  ${what}` +
+    (e.confirmed ? "" : "  [unconfirmed]") + (e.this_session ? "" : `  [earlier session, ${e.ts_iso}]`);
+}
+function listOverrides(entries) {
+  return entries.slice(0, 15).map(describeOverride).join("\n") +
+    (entries.length > 15 ? `\n...and ${entries.length - 15} more` : "");
+}
+
 async function refreshLedger() {
   try {
     const r = await (await fetch("/api/ledger")).json();
     const badge = $("override-badge");
     const relBtn = $("ledger-release-all-btn");
     const count = r.active_count || 0;
+    activeOverrides = r.active || [];
     if (badge) {
       badge.textContent = `Active Overrides: ${count}`;
-      badge.className = count > 0 ? "pill warn" : "pill ok";
+      badge.className = count > 0 || r.error ? "pill warn" : "pill ok";
+      badge.title = r.error || listOverrides(activeOverrides);
     }
     if (relBtn) relBtn.disabled = count === 0 || isSafeMode();
   } catch {}
@@ -1074,10 +1111,26 @@ async function refreshLedger() {
 if ($("ledger-refresh-btn")) $("ledger-refresh-btn").onclick = refreshLedger;
 if ($("ledger-release-all-btn")) {
   $("ledger-release-all-btn").onclick = async () => {
-    const r = await postJson("/api/ledger/release-all", {});
+    await refreshLedger();
+    const chosen = activeOverrides;
+    if (!chosen.length) return;
+    const old = chosen.some(e => !e.this_session)
+      ? "\n\nSome are from earlier sessions. Make sure this computer is at the same site." : "";
+    if (!confirm(`Release ${chosen.length} override(s)?\n\n${listOverrides(chosen)}${old}`)) return;
+    const r = await postJson("/api/ledger/release-all", { ids: chosen.map(e => e.id) });
     if (r.error) { showToast(r.error, "err"); return; }
     showToast(`Released ${(r.released || []).length} override(s)${(r.failed || []).length ? `, ${(r.failed || []).length} failed` : ""}`);
-    refreshLedger();
+    await refreshLedger();
+    const why = new Map((r.failed || []).map(f => [f.id, f.error]));
+    const stuck = activeOverrides.filter(e => why.has(e.id));
+    if (stuck.length && confirm(
+      `${stuck.length} could not be released:\n\n` +
+      stuck.slice(0, 15).map(e => `${describeOverride(e)}\n    ${why.get(e.id)}`).join("\n") +
+      "\n\nStop tracking them? They may still be overridden on the controller."
+    )) {
+      await postJson("/api/ledger/dismiss", { ids: stuck.map(e => e.id) });
+      refreshLedger();
+    }
   };
 }
 
@@ -1133,7 +1186,7 @@ if ($("prof-del-btn")) {
   $("prof-del-btn").onclick = async () => {
     const name = $("prof-select") && $("prof-select").value;
     if (!name) return;
-    await fetch("/api/profiles?name=" + encodeURIComponent(name), { method: "DELETE" });
+    await apiFetch("/api/profiles?name=" + encodeURIComponent(name), { method: "DELETE" });
     showToast(`Deleted profile '${name}'`);
     refreshProfiles();
   };

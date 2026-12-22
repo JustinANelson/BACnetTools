@@ -53,6 +53,15 @@ def diff_snapshots(before: dict, after: dict) -> list[dict]:
     return changes
 
 
+def snapshot_warnings(before: dict, after: dict) -> list[str]:
+    """Explain why a diff may be misleading: points missing from a partial snapshot look added or removed."""
+    return [
+        f"{label} snapshot is incomplete: {'; '.join(snap.get('warnings') or ['some points were not read'])}"
+        for label, snap in (("before", before), ("after", after))
+        if snap.get("complete") is False
+    ]
+
+
 def render_diff_text(changes: list[dict], before_label: str = "before", after_label: str = "after") -> str:
     if not changes:
         return f"No differences between {before_label} and {after_label}.\n"

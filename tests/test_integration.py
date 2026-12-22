@@ -241,7 +241,7 @@ class ArchitectureTests(unittest.TestCase):
     FORBIDDEN = {"os", "sys", "socket", "serial", "time", "datetime", "pathlib", "subprocess", "io", "builtins"}
     ADAPTERS = {
         "pcapio", "capture", "cli", "live", "web", "client", "serial_io", "doctor", "adapters",
-        "profiles", "checklist_runner", "shell",
+        "profiles", "checklist_runner", "shell", "ledger_store",
     }
 
     def imports(self, name):

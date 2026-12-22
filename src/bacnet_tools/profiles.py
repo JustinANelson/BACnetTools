@@ -10,12 +10,16 @@ from pathlib import Path
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9._-]+")
 
 
+def data_root() -> Path:
+    """Per-user data folder (`BACNET_TOOLS_HOME`, else `~/.bacnet_tools`)."""
+    env_home = os.environ.get("BACNET_TOOLS_HOME")
+    return Path(env_home) if env_home else (Path.home() / ".bacnet_tools")
+
+
 def _profile_dir(base_dir: str | Path | None = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
-    env_home = os.environ.get("BACNET_TOOLS_HOME")
-    root = Path(env_home) if env_home else (Path.home() / ".bacnet_tools")
-    return root / "profiles"
+    return data_root() / "profiles"
 
 
 def _slug(name: str) -> str:

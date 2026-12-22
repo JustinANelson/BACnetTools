@@ -175,6 +175,64 @@ def build_segment_ack(
     return bytes([flags, invoke_id & 0xFF, seq_num & 0xFF, window_size & 0xFF])
 
 
+class SegmentReassembler:
+    """Reassemble one segmented ComplexAck, accepting segments strictly in order.
+
+    `add` returns `(ack, apdu)`: `ack` is `(sequence_number, negative)` when a
+    SegmentACK is due, and `apdu` is the complete unsegmented APDU once the final
+    segment has arrived. A gap is never skipped; it is negatively acknowledged so
+    the sender resends from the first missing segment.
+    """
+
+    def __init__(self) -> None:
+        self.service: int | None = None
+        self.chunks: list[bytes] = []
+        self._acked = 0
+        self._nacked = False
+
+    def add(self, apdu: Apdu) -> tuple[tuple[int, bool] | None, Apdu | None]:
+        seq = apdu.seq_num or 0
+        have = len(self.chunks)
+        if seq == have & 0xFF:
+            if have == 0:
+                self.service = apdu.service
+            self.chunks.append(apdu.body)
+            self._nacked = False
+            window = max(1, apdu.window_size or 1)
+            final = not apdu.more_follows
+            ack = None
+            if have == 0 or final or len(self.chunks) - self._acked >= window:
+                self._acked = len(self.chunks)
+                ack = (seq, False)
+            if not final:
+                return ack, None
+            return ack, Apdu(PDU_COMPLEX_ACK, self.service, apdu.invoke_id, False, b"".join(self.chunks))
+        if have == 0:
+            return None, None  # joined mid-stream; wait for segment 0
+        last = (have - 1) & 0xFF
+        if (last - seq) & 0xFF < 128:  # duplicate: re-ACK only once caught up
+            self._nacked = False
+            return ((last, False) if seq == last else None), None
+        if self._nacked:
+            return None, None
+        self._nacked = True
+        return (last, True), None
+
+
+def decode_char_string(raw: bytes) -> str:
+    """Decode a BACnet CharacterString value (leading character-set octet + text)."""
+    if not raw:
+        return ""
+    charset, text = raw[0], raw[1:]
+    if charset == 1 and len(text) >= 2:  # DBCS: two-octet code page, then text
+        try:
+            return text[2:].decode(f"cp{int.from_bytes(text[:2], 'big')}", "replace")
+        except LookupError:
+            return text[2:].decode("latin-1")
+    codec = {0: "utf-8", 3: "utf-32-be", 4: "utf-16-be"}.get(charset, "latin-1")
+    return text.decode(codec, "replace")
+
+
 def _read_tag(b: bytes, i: int):
     """Return (tag_number, value_bytes, next_index) or None."""
     if i >= len(b):

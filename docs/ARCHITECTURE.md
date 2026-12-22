@@ -20,7 +20,7 @@ flowchart TD
 ```
 
 ## Directory Layout
-- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `checklist_runner`, `shell`, `doctor`)
+- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `ledger_store`, `checklist_runner`, `shell`, `doctor`)
 - `src/bacnet_tools/mstp/` - BACnet MS/TP protocol, analysis, simulator, and serial adapters
 - `src/bacnet_tools/bip/` - BACnet/IP BVLC protocol, analysis, simulator, UDP client, and live adapters
 - `src/bacnet_tools/siemens/` - Siemens APOGEE P1 (FLN) & P2 (BLN/ALN) protocol modules and adapters
@@ -32,3 +32,8 @@ flowchart TD
 2. Only `mstp/sim.py` and `bip/sim.py` may import `random`, and they must use `random.Random(cfg.seed)`.
 3. Cross-boundary data uses plain dataclasses (`MstpFrame`, `BipPacket`, `OverrideEntry`) or JSON-compatible dicts.
 4. Rules 1-2 are enforced by `tests/test_integration.py::ArchitectureTests`.
+
+## Safety Invariants
+1. **Override ledger**: every write path in the web UI and shell goes through the ledger. `ledger.py` holds the rules (effective priority slot, what counts as a release, which writes of a failed WritePropertyMultiple were applied); `ledger_store.py` persists it to `~/.bacnet_tools/ledger.db`. Unanswered writes are kept as *unconfirmed*. Overrides from earlier sessions are only released by explicit id, and MS/TP entries only on the trunk they were written on.
+2. **Web requests**: `web.py` checks `Host` and `Origin` on every request, and requires the per-run `X-BACnet-Token` on POST and DELETE.
+3. **No silent partial data**: a response must come from the addressed device; segmented replies are returned whole or raise; walks and snapshots carry `complete` and `warnings`; a refused or lapsed COV subscription raises.

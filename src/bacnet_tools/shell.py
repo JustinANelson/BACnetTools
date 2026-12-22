@@ -10,7 +10,8 @@ import shlex
 from .bip.bvlc import DEFAULT_BIP_PORT
 from .bip.client import discover, inspect_object, read_property, walk_device, write_property
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE
-from .ledger import OverrideLedger
+from .ledger import OverrideLedger, release_command
+from .ledger_store import PersistentOverrideLedger
 from .profiles import list_profiles, load_profile
 
 
@@ -21,6 +22,14 @@ def _obj_type(spec: str) -> int:
     if s in OBJECT_TYPE_BY_NAME:
         return OBJECT_TYPE_BY_NAME[s]
     raise ValueError(f"unknown object type: {spec}")
+
+
+def _value(text: str) -> float | str:
+    """Send numbers as numbers: controllers reject a setpoint written as text."""
+    try:
+        return float(text)
+    except ValueError:
+        return text
 
 
 def _dadr(spec: str) -> bytes:
@@ -35,14 +44,14 @@ def _dadr(spec: str) -> bytes:
 class BACnetShell(cmd.Cmd):
     intro = "BACnetTools interactive shell. Type 'help' for commands, 'quit' to exit."
 
-    def __init__(self, *, read_only: bool = False) -> None:
+    def __init__(self, *, read_only: bool = False, ledger: OverrideLedger | None = None) -> None:
         super().__init__()
         self.target_ip: str = ""
         self.port: int = DEFAULT_BIP_PORT
         self.dnet: int | None = None
         self.dadr_str: str = ""
         self.read_only = read_only
-        self.ledger = OverrideLedger()
+        self.ledger = ledger if ledger is not None else OverrideLedger()
         self._update_prompt()
 
     def _update_prompt(self) -> None:
@@ -82,6 +91,8 @@ class BACnetShell(cmd.Cmd):
         print(f"Device {info['instance']} ({info.get('object_name', '')}) - {len(info['objects'])} objects")
         for o in info["objects"]:
             print(f"  {o['obj_type']:<20} {o['instance']:>4}  {str(o.get('name', '')):<24} {o.get('present_value')}")
+        for w in info["warnings"]:
+            print(f"warning: {w}")
 
     def do_get(self, arg: str) -> None:
         """Read property: get <type> <instance> [prop_id]"""
@@ -99,11 +110,14 @@ class BACnetShell(cmd.Cmd):
             return
         ip = self._require_target()
         parts = shlex.split(arg)
-        ot_str, inst, val = parts[0], int(parts[1]), parts[2]
+        ot_str, inst, val = parts[0], int(parts[1]), _value(parts[2])
         prio = int(parts[3]) if len(parts) >= 4 else 8
         ot = _obj_type(ot_str)
-        res = write_property(ip, ot, inst, val, priority=prio, target_port=self.port, dnet=self.dnet, dadr=_dadr(self.dadr_str))
-        if res.get("ok"):
+        try:
+            res = write_property(ip, ot, inst, val, priority=prio, target_port=self.port, dnet=self.dnet, dadr=_dadr(self.dadr_str))
+        except TimeoutError as exc:
+            res = {"ok": False, "error": f"{exc}; tracked as an unconfirmed override", "unconfirmed": True}
+        if res.get("ok") or res.get("unconfirmed"):
             self.ledger.record(
                 ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                 transport="ip",
@@ -115,7 +129,9 @@ class BACnetShell(cmd.Cmd):
                 instance=inst,
                 priority=prio,
                 new_value=val,
+                confirmed=bool(res.get("ok")),
             )
+        if res.get("ok"):
             print(f"ok (prio {prio})")
         else:
             print(f"error: {res.get('error')}")
@@ -130,6 +146,11 @@ class BACnetShell(cmd.Cmd):
         ot, inst = _obj_type(parts[0]), int(parts[1])
         prio = int(parts[2]) if len(parts) >= 3 else 8
         res = write_property(ip, ot, inst, 0, value_type="null", priority=prio, target_port=self.port, dnet=self.dnet, dadr=_dadr(self.dadr_str))
+        if res.get("ok"):
+            self.ledger.release_slot(
+                target=ip, port=self.port, dnet=self.dnet, dadr=self.dadr_str,
+                obj_type=ot, instance=inst, priority=prio,
+            )
         print("released" if res.get("ok") else f"error: {res.get('error')}")
 
     def do_inspect(self, arg: str) -> None:
@@ -140,31 +161,46 @@ class BACnetShell(cmd.Cmd):
         print(json.dumps(obj, indent=2))
 
     def do_ledger(self, arg: str) -> None:
-        """Show active overrides recorded in this shell session."""
+        """Show active overrides, including those saved by earlier sessions."""
         active = self.ledger.active()
         if not active:
             print("(no active overrides)")
             return
         for e in active:
-            print(f"  #{e['id']} {e['target']} {e['obj_type']},{e['instance']} -> {e['new_value']} (prio {e['priority']})")
+            notes = f"prio {e['priority']}" if e["priority"] else "out of service"
+            notes += "" if e["confirmed"] else ", unconfirmed"
+            notes += "" if e["this_session"] else f", earlier session {e['ts_iso']}"
+            print(f"  #{e['id']} {e['target']} {e['type_name']},{e['instance']} -> {e['new_value']} ({notes})")
 
     def do_release_all(self, arg: str) -> None:
-        """Release all active overrides in this shell session."""
+        """Release overrides made in this session: release_all [all]  ('all' includes earlier sessions)"""
         if self.read_only:
             print("error: shell is in read-only safe mode")
             return
-        for e in self.ledger.active():
-            res = write_property(
-                e["target"],
-                _obj_type(str(e["obj_type"])),
-                int(e["instance"]),
-                0,
-                value_type="null",
-                priority=int(e["priority"] or 8),
-                target_port=int(e["port"] or DEFAULT_BIP_PORT),
-                dnet=e["dnet"],
-                dadr=_dadr(e["dadr"]),
-            )
+        entries = self.ledger.active()
+        chosen = [e for e in entries if e["this_session"] or arg.strip() == "all"]
+        if len(chosen) < len(entries):
+            print(f"  skipping {len(entries) - len(chosen)} from earlier sessions (see 'ledger'; 'release_all all' includes them)")
+        for e in chosen:
+            if e["transport"] != "ip":
+                print(f"  FAILED #{e['id']}: written over MS/TP; release it from the web UI")
+                continue
+            cmd_ = release_command(e)
+            try:
+                res = write_property(
+                    e["target"],
+                    _obj_type(str(e["obj_type"])),
+                    int(e["instance"]),
+                    cmd_["value"],
+                    prop_id=int(e["prop_id"]),
+                    value_type=cmd_["value_type"],
+                    priority=cmd_["priority"],
+                    target_port=int(e["port"] or DEFAULT_BIP_PORT),
+                    dnet=e["dnet"],
+                    dadr=_dadr(e["dadr"]),
+                )
+            except OSError as exc:  # includes timeouts: keep releasing the rest
+                res = {"ok": False, "error": str(exc)}
             if res.get("ok"):
                 self.ledger.mark_released(e["id"])
                 print(f"  released #{e['id']} {e['obj_type']},{e['instance']}")
@@ -193,10 +229,13 @@ class BACnetShell(cmd.Cmd):
         print()
         return True
 
+    def precmd(self, line: str) -> str:
+        """Accept `release-all`; cmd would otherwise parse it as `release -all`."""
+        head, sep, rest = line.strip().partition(" ")
+        return f"release_all{sep}{rest}" if head == "release-all" else line
+
     def default(self, line: str) -> None:
-        if line.strip() == "release-all":
-            self.do_release_all("")
-        elif line.strip() == "exit":
+        if line.strip() == "exit":
             raise SystemExit(0)
         else:
             super().default(line)
@@ -204,7 +243,7 @@ class BACnetShell(cmd.Cmd):
 
 def run_shell(*, read_only: bool = False) -> int:
     try:
-        BACnetShell(read_only=read_only).cmdloop()
+        BACnetShell(read_only=read_only, ledger=PersistentOverrideLedger()).cmdloop()
     except (KeyboardInterrupt, SystemExit):
         pass
     return 0

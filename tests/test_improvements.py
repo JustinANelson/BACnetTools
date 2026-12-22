@@ -54,7 +54,10 @@ from bacnet_tools.web import MAX_UPLOAD_BYTES, make_server
 def _post_json(port: int, path: str, payload: dict) -> tuple[int, dict]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        conn.request("POST", path, body=json.dumps(payload), headers={"Content-Type": "application/json"})
+        conn.request("GET", "/api/token")
+        token = json.loads(conn.getresponse().read())["token"]
+        headers = {"Content-Type": "application/json", "X-BACnet-Token": token}
+        conn.request("POST", path, body=json.dumps(payload), headers=headers)
         resp = conn.getresponse()
         return resp.status, json.loads(resp.read().decode("utf-8"))
     finally:
@@ -356,6 +359,7 @@ class MstpBrowserAndUploadGuardTests(unittest.TestCase):
                 conn.putrequest("POST", "/api/analyze/upload?baud=38400")
                 conn.putheader("Content-Length", str(MAX_UPLOAD_BYTES + 1))
                 conn.putheader("Content-Type", "application/octet-stream")
+                conn.putheader("X-BACnet-Token", srv.workbench_mgr.token)
                 conn.endheaders()
                 resp = conn.getresponse()
                 err = json.loads(resp.read().decode("utf-8"))

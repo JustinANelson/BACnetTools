@@ -127,7 +127,7 @@ def _app_value(b: bytes, i: int):
     elif number == 5 and ln == 8:
         text = f"{struct.unpack('>d', v)[0]:.10g}"
     elif number == 7 and ln >= 1:
-        text = '"' + v[1:].decode("utf-8" if v[0] == 0 else "latin-1", "replace") + '"'
+        text = '"' + bacnet.decode_char_string(v) + '"'
     elif number == 9:
         text = str(int.from_bytes(v, "big"))
     elif number == 12 and ln == 4:

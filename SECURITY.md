@@ -28,4 +28,5 @@ BACnetTools includes **active network and device operations** in addition to pas
 - **Authorization required:** Only run active discovery, read, write, release, or virtual device commands on networks and equipment you own or are explicitly authorized to test.
 - **Operational impact:** Writing to live BAS/HVAC controllers can affect physical equipment, occupant comfort, energy systems, or life-safety interlocks. Always verify the target device instance, object type/instance, and priority level before writing.
 - **Safe offline testing:** Use the built-in seeded simulators (`simulate`, `--sim-peers`) when testing, training, or validating tooling without touching live field buses.
+- **Web UI:** The local server refuses cross-origin requests and requires a per-run token for changes. It has no user login, so anyone who can reach a non-loopback `--host` address can control equipment through it.
 - **Sensitive captures:** Packet captures (`.pcap`/`.pcapng`) from real sites may contain internal IP topologies, device metadata, or site names. Review captures carefully before sharing or attaching them to bug reports.

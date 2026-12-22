@@ -214,10 +214,30 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _saved_ledger():
+    """The user's on-disk override ledger, with a reminder if earlier overrides are still active."""
+    from .ledger_store import PersistentOverrideLedger
+
+    ledger = PersistentOverrideLedger()
+    count = len(ledger.active())
+    if ledger.error:
+        print(f"warning: {ledger.error}", file=sys.stderr)
+    elif count:
+        print(f"note: {count} override(s) from earlier sessions are still marked active", file=sys.stderr)
+    return ledger
+
+
+def _print_warnings(warnings: list[str]) -> None:
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
+
+
 def cmd_ui(args) -> int:
     from .web import make_server
 
-    srv = make_server(None, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
+    srv = make_server(
+        None, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)), ledger=_saved_ledger()
+    )
     url = f"http://{args.host}:{srv.server_address[1]}/"
     mode_tag = " [READ-ONLY]" if getattr(args, "read_only", False) else ""
     print(f"BACnetTools Engineering Workbench{mode_tag} on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -303,11 +323,12 @@ def cmd_snapshot(args) -> int:
     )
     Path(args.out).write_text(json.dumps(snap, indent=2), encoding="utf-8")
     print(f"wrote snapshot ({len(snap.get('points', []))} points) to {args.out}")
+    _print_warnings(snap["warnings"])
     return 0
 
 
 def cmd_snapshot_diff(args) -> int:
-    from .snapshot import diff_snapshots, render_diff_text
+    from .snapshot import diff_snapshots, render_diff_text, snapshot_warnings
 
     before = json.loads(Path(args.before).read_text(encoding="utf-8"))
     after = json.loads(Path(args.after).read_text(encoding="utf-8"))
@@ -316,6 +337,7 @@ def cmd_snapshot_diff(args) -> int:
         print(json.dumps(changes, indent=2))
     else:
         sys.stdout.write(render_diff_text(changes))
+    _print_warnings(snapshot_warnings(before, after))
     return 0
 
 
@@ -392,7 +414,9 @@ def cmd_mstp_serve(args) -> int:
     from .web import make_server
 
     session, target = _make_mstp_session(args)
-    srv = make_server(session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
+    srv = make_server(
+        session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)), ledger=_saved_ledger()
+    )
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"MS/TP live monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -492,7 +516,7 @@ def cmd_mstp_device(args) -> int:
         _finish(session, args)
         return 1 if session.snapshot()["error"] else 0
 
-    srv = make_server(session, args.host, args.http_port)
+    srv = make_server(session, args.host, args.http_port, ledger=_saved_ledger())
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"MS/TP device (MAC {args.mac}, Device,{instance}) + monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -612,6 +636,7 @@ def cmd_ip_walk(args) -> int:
               f"[{info['vendor_name']} / {info['model_name']}]")
         for obj in info["objects"]:
             print(f"  {obj['type_name']},{obj['instance']:<5}  {obj['name'] or '-':<24} = {obj['present_value']}")
+    _print_warnings(info["warnings"])
     return 0
 
 
@@ -734,7 +759,9 @@ def cmd_ip_serve(args) -> int:
     from .web import make_server
 
     session, target = _make_bip_session(args)
-    srv = make_server(session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)))
+    srv = make_server(
+        session, args.host, args.http_port, read_only=bool(getattr(args, "read_only", False)), ledger=_saved_ledger()
+    )
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"BACnet/IP live monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -789,7 +816,7 @@ def cmd_ip_device(args) -> int:
         _finish(session, args)
         return 1 if session.snapshot()["error"] else 0
 
-    srv = make_server(session, args.host, args.http_port)
+    srv = make_server(session, args.host, args.http_port, ledger=_saved_ledger())
     url = f"http://{args.host}:{srv.server_address[1]}/"
     session.start(target)
     print(f"BACnet/IP device (Device,{args.instance}) + monitor on {url}  (Ctrl+C to stop)", file=sys.stderr)
@@ -1137,6 +1164,7 @@ def cmd_mstp_points(args) -> int:
     def run(ctrl):
         info = ctrl.walk_peer(args.mac_target, device_instance=args.device_instance, timeout=args.timeout)
         print(json.dumps(info, indent=2))
+        _print_warnings(info["warnings"])
         return 0
     return _with_mstp_controller(args, run)
 

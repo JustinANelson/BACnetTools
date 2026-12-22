@@ -47,12 +47,14 @@ from ..device import (
     build_who_is,
     build_write_property,
     build_write_property_multiple,
+    collect_object_list,
     decode_client_response,
     decode_cov_notification,
     decode_event_summary,
     decode_read_range_ack,
     decode_rpm_ack,
     parse_i_have,
+    walk_completeness,
 )
 from .bvlc import (
     BVLC_RESULT,
@@ -177,6 +179,76 @@ def discover(
     return devs
 
 
+def _request_apdu(
+    sock: socket.socket,
+    target_ip: str,
+    target_port: int,
+    npdu_bytes: bytes,
+    invoke_id: int,
+    *,
+    timeout: float = 3.0,
+    retries: int = 1,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> tuple[bacnet.Apdu, str]:
+    """Send a confirmed request and return `(complete response APDU, source address)`.
+
+    Only the addressed device can answer: replies from another address, for another
+    service, or from another routed station are ignored. Segmented replies are
+    returned whole or not at all.
+    """
+    peer = (socket.gethostbyname(target_ip), target_port)
+    out_raw = encode_unicast_npdu(npdu_bytes)
+    req_npdu = bacnet.parse_npdu(npdu_bytes)
+    request = bacnet.parse_apdu(req_npdu.payload) if req_npdu else None
+    service = request.service if request else None
+    problem = "no BACnet/IP response"
+    for _attempt in range(retries + 1):
+        sock.sendto(out_raw, peer)
+        deadline = time.monotonic() + timeout
+        segments = bacnet.SegmentReassembler()
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                if segments.chunks:
+                    problem = f"incomplete segmented response ({len(segments.chunks)} segment(s) received)"
+                break
+            sock.settimeout(min(0.25, rem))
+            try:
+                data, src = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            if src != peer:
+                continue
+            pkt = decode_bvlc(data, src_ip=src[0], src_port=src[1])
+            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
+                continue
+            npdu = bacnet.parse_npdu(pkt.npdu)
+            if npdu is None or npdu.network_message is not None:
+                continue
+            if dnet is not None and npdu.snet is not None and (npdu.snet, npdu.sadr or b"") != (dnet, dadr):
+                continue
+            apdu = bacnet.parse_apdu(npdu.payload)
+            if apdu is None or apdu.pdu_type not in bacnet.RESPONSE_PDUS or apdu.invoke_id != invoke_id & 0xFF:
+                continue
+            if apdu.service is not None and service is not None and apdu.service != service:
+                continue
+            if not apdu.segmented:
+                return apdu, f"{src[0]}:{src[1]}"
+            before = len(segments.chunks)
+            ack, whole = segments.add(apdu)
+            if ack is not None:
+                seg_ack = bacnet.build_segment_ack(
+                    invoke_id, ack[0], window_size=apdu.window_size or 1, negative=ack[1]
+                )
+                sock.sendto(encode_unicast_npdu(bacnet.build_npdu(seg_ack, dnet=dnet, dadr=dadr)), peer)
+            if whole is not None:
+                return whole, f"{src[0]}:{src[1]}"
+            if len(segments.chunks) > before:
+                deadline = time.monotonic() + timeout
+    raise TimeoutError(f"{problem} from {target_ip}:{target_port} within {timeout}s")
+
+
 def _send_confirmed_on_sock(
     sock: socket.socket,
     target_ip: str,
@@ -189,59 +261,15 @@ def _send_confirmed_on_sock(
     dnet: int | None = None,
     dadr: bytes = b"",
 ) -> dict:
-    """Send a confirmed NPDU on an open UDP socket with timeout retry and SegmentACK reassembly."""
-    out_raw = encode_unicast_npdu(npdu_bytes)
-    last_err: Exception | None = None
-    for _attempt in range(retries + 1):
-        sock.sendto(out_raw, (target_ip, target_port))
-        deadline = time.monotonic() + timeout
-        seg_service: int | None = None
-        seg_chunks: dict[int, bytes] = {}
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                last_err = TimeoutError(f"no BACnet/IP response from {target_ip}:{target_port} within {timeout}s")
-                break
-            sock.settimeout(min(0.25, rem))
-            try:
-                data, (src_ip, src_port) = sock.recvfrom(4096)
-            except TimeoutError:
-                continue
-            pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
-            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
-                continue
-            npdu = bacnet.parse_npdu(pkt.npdu)
-            if npdu is None or npdu.network_message is not None:
-                continue
-            apdu = bacnet.parse_apdu(npdu.payload)
-            if apdu is None or apdu.invoke_id != invoke_id:
-                continue
-
-            if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK and apdu.segmented:
-                seq = apdu.seq_num if apdu.seq_num is not None else len(seg_chunks)
-                if seg_service is None:
-                    seg_service = apdu.service
-                seg_chunks[seq] = apdu.body
-                seg_ack = bacnet.build_segment_ack(invoke_id, seq, window_size=apdu.window_size or 16)
-                ack_npdu = bacnet.build_npdu(seg_ack, expecting_reply=False, dnet=dnet, dadr=dadr)
-                sock.sendto(encode_unicast_npdu(ack_npdu), (target_ip, target_port))
-                deadline = time.monotonic() + timeout
-                if not apdu.more_follows:
-                    full_body = b"".join(seg_chunks[k] for k in sorted(seg_chunks))
-                    full_apdu = bacnet.Apdu(bacnet.PDU_COMPLEX_ACK, seg_service, invoke_id, False, full_body)
-                    resp = decode_client_response(full_apdu, f"{src_ip}:{src_port}")
-                    if resp is not None:
-                        if seg_service == SVC_READ_PROPERTY_MULTIPLE:
-                            resp["objects"] = decode_rpm_ack(full_apdu)
-                        return resp
-                continue
-
-            resp = decode_client_response(apdu, f"{src_ip}:{src_port}")
-            if resp is not None:
-                if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK and apdu.service == SVC_READ_PROPERTY_MULTIPLE:
-                    resp["objects"] = decode_rpm_ack(apdu)
-                return resp
-    raise last_err or TimeoutError(f"no BACnet/IP response from {target_ip}:{target_port}")
+    """Send a confirmed NPDU on an open UDP socket and decode the response."""
+    apdu, src = _request_apdu(
+        sock, target_ip, target_port, npdu_bytes, invoke_id,
+        timeout=timeout, retries=retries, dnet=dnet, dadr=dadr,
+    )
+    resp = decode_client_response(apdu, src) or {"ok": False, "error": "unexpected response"}
+    if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK and apdu.service == SVC_READ_PROPERTY_MULTIPLE:
+        resp["objects"] = decode_rpm_ack(apdu)
+    return resp
 
 
 def _send_confirmed(
@@ -284,7 +312,7 @@ def read_property(
     )
     return _send_confirmed(
         target_ip, target_port, npdu, invoke_id,
-        bind_ip=bind_ip, local_port=local_port, timeout=timeout,
+        bind_ip=bind_ip, local_port=local_port, timeout=timeout, dnet=dnet, dadr=dadr,
     )
 
 
@@ -310,7 +338,7 @@ def write_property(
     )
     return _send_confirmed(
         target_ip, target_port, npdu, invoke_id,
-        bind_ip=bind_ip, local_port=local_port, timeout=timeout,
+        bind_ip=bind_ip, local_port=local_port, timeout=timeout, dnet=dnet, dadr=dadr,
     )
 
 
@@ -365,24 +393,19 @@ def walk_device(
         vendor_name = rp(OBJ_DEVICE, device_instance, PROP_VENDOR_NAME).get("value")
         model_name = rp(OBJ_DEVICE, device_instance, PROP_MODEL_NAME).get("value")
 
-        obj_ids: list[tuple[int, int]] = []
-        cnt_res = rp(OBJ_DEVICE, device_instance, PROP_OBJECT_LIST, idx=0)
-        if cnt_res.get("ok") and isinstance(cnt_res.get("value"), int):
-            for arr_i in range(1, cnt_res["value"] + 1):
-                item = rp(OBJ_DEVICE, device_instance, PROP_OBJECT_LIST, idx=arr_i)
-                val = item.get("value")
-                if isinstance(val, tuple) and len(val) == 2:
-                    obj_ids.append((int(val[0]), int(val[1])))
-        else:
+        dev_inst = device_instance
+        obj_ids, expected, missing = collect_object_list(
+            lambda idx: rp(OBJ_DEVICE, dev_inst, PROP_OBJECT_LIST, idx=idx)
+        )
+        if expected is None:  # no array access: ask for the whole list at once
             all_res = rp(OBJ_DEVICE, device_instance, PROP_OBJECT_LIST)
             vals = all_res.get("value")
-            if isinstance(vals, tuple) and len(vals) == 2:
-                obj_ids.append((int(vals[0]), int(vals[1])))
-            elif isinstance(vals, list):
-                for v in vals:
-                    if isinstance(v, tuple) and len(v) == 2:
-                        obj_ids.append((int(v[0]), int(v[1])))
+            entries = [vals] if isinstance(vals, tuple) else vals
+            if all_res.get("ok") and isinstance(entries, list):
+                obj_ids = [(int(v[0]), int(v[1])) for v in entries if isinstance(v, tuple) and len(v) == 2]
+                expected = len(entries)
 
+        unread = 0
         filtered = [(ot, inst) for ot, inst in obj_ids if not (ot == OBJ_DEVICE and inst == device_instance)]
         objects: list[dict] = []
         chunk_size = 8
@@ -433,6 +456,8 @@ def walk_device(
                 for ot, inst in chunk:
                     name_r = rp(ot, inst, PROP_OBJECT_NAME)
                     val_r = rp(ot, inst, PROP_PRESENT_VALUE)
+                    if "timeout" in (name_r.get("error"), val_r.get("error")):
+                        unread += 1
                     objects.append({
                         "obj_type": ot,
                         "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
@@ -451,6 +476,7 @@ def walk_device(
         "vendor_name": vendor_name,
         "model_name": model_name,
         "objects": objects,
+        **walk_completeness(expected, missing, unread),
     }
 
 
@@ -493,7 +519,7 @@ def read_property_multiple(
     npdu = build_read_property_multiple(invoke_id, specs, dnet=dnet, dadr=dadr)
     return _send_confirmed(
         target_ip, target_port, npdu, invoke_id,
-        bind_ip=bind_ip, local_port=local_port, timeout=timeout,
+        bind_ip=bind_ip, local_port=local_port, timeout=timeout, dnet=dnet, dadr=dadr,
     )
 
 
@@ -663,7 +689,7 @@ def subscribe_cov(
     )
     return _send_confirmed(
         target_ip, target_port, npdu, invoke_id,
-        bind_ip=bind_ip, local_port=local_port, timeout=timeout,
+        bind_ip=bind_ip, local_port=local_port, timeout=timeout, dnet=dnet, dadr=dadr,
     )
 
 
@@ -849,6 +875,8 @@ def snapshot_controller(
         "port": target_port,
         "captured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "points": points,
+        "complete": walked["complete"],
+        "warnings": walked["warnings"],
     }
 
 
@@ -915,31 +943,12 @@ def read_range(
     """Send ReadRange for TrendLog/buffer objects."""
     npdu = build_read_range(obj_type, instance, prop_id, invoke_id=invoke_id, by_position=(start, count), dnet=dnet, dadr=dadr)
     with _open_udp(bind_ip, 0) as sock:
-        out_raw = encode_unicast_npdu(npdu)
-        sock.sendto(out_raw, (target_ip, target_port))
-        deadline = time.monotonic() + timeout
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise TimeoutError(f"no ReadRange response from {target_ip}:{target_port} within {timeout}s")
-            sock.settimeout(min(0.25, rem))
-            try:
-                data, (src_ip, src_port) = sock.recvfrom(4096)
-            except TimeoutError:
-                continue
-            pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
-            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
-                continue
-            rnpdu = bacnet.parse_npdu(pkt.npdu)
-            if rnpdu is None or rnpdu.network_message is not None:
-                continue
-            apdu = bacnet.parse_apdu(rnpdu.payload)
-            if apdu is None or apdu.invoke_id != (invoke_id & 0xFF):
-                continue
-            if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
-                return {"ok": True, **decode_read_range_ack(apdu.body)}
-            resp = decode_client_response(apdu, src_ip)
-            return resp or {"ok": False, "error": "unexpected response"}
+        apdu, src = _request_apdu(
+            sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr
+        )
+    if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
+        return {"ok": True, **decode_read_range_ack(apdu.body)}
+    return decode_client_response(apdu, src) or {"ok": False, "error": "unexpected response"}
 
 
 def get_alarms(
@@ -960,30 +969,12 @@ def get_alarms(
         else build_get_event_information(invoke_id=invoke_id, dnet=dnet, dadr=dadr)
     )
     with _open_udp(bind_ip, 0) as sock:
-        sock.sendto(encode_unicast_npdu(npdu), (target_ip, target_port))
-        deadline = time.monotonic() + timeout
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise TimeoutError(f"no alarm response from {target_ip}:{target_port} within {timeout}s")
-            sock.settimeout(min(0.25, rem))
-            try:
-                data, (src_ip, src_port) = sock.recvfrom(4096)
-            except TimeoutError:
-                continue
-            pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
-            if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
-                continue
-            rnpdu = bacnet.parse_npdu(pkt.npdu)
-            if rnpdu is None or rnpdu.network_message is not None:
-                continue
-            apdu = bacnet.parse_apdu(rnpdu.payload)
-            if apdu is None or apdu.invoke_id != (invoke_id & 0xFF):
-                continue
-            if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
-                return {"ok": True, "alarms": decode_event_summary(apdu.body)}
-            resp = decode_client_response(apdu, src_ip)
-            return resp or {"ok": False, "error": "unexpected response"}
+        apdu, src = _request_apdu(
+            sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr
+        )
+    if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK:
+        return {"ok": True, "alarms": decode_event_summary(apdu.body)}
+    return decode_client_response(apdu, src) or {"ok": False, "error": "unexpected response"}
 
 
 def acknowledge_alarm(
@@ -1103,7 +1094,11 @@ def stream_cov(
     dadr: bytes = b"",
     on_event=None,
 ) -> list[dict]:
-    """SubscribeCOV, stream incoming notifications with auto-renewal, then unsubscribe."""
+    """SubscribeCOV, stream incoming notifications with auto-renewal, then unsubscribe.
+
+    Raises ValueError if the device refuses the subscription (or a renewal) and
+    TimeoutError if it stops answering renewals, so silence always means "no change".
+    """
     events: list[dict] = []
     invoke_id = 1
     with _open_udp(bind_ip, 0) as sock:
@@ -1111,12 +1106,23 @@ def stream_cov(
             invoke_id, process_id, obj_type, instance,
             confirmed=confirmed, lifetime_s=lifetime_s, dnet=dnet, dadr=dadr,
         )
-        _send_confirmed_on_sock(sock, target_ip, target_port, sub_npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+        res = _send_confirmed_on_sock(
+            sock, target_ip, target_port, sub_npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr
+        )
+        if not res.get("ok"):
+            raise ValueError(f"{target_ip}:{target_port} refused SubscribeCOV: {res.get('error')}")
+        peer = (socket.gethostbyname(target_ip), target_port)
+        renew_deadline: float | None = None  # set while a renewal is unanswered
+        renew_tries = 0
         next_renew = time.monotonic() + max(5.0, lifetime_s * 0.8)
         end_at = time.monotonic() + duration_s
         try:
             while time.monotonic() < end_at:
                 now = time.monotonic()
+                if renew_deadline is not None and now >= renew_deadline:
+                    if renew_tries >= 3:
+                        raise TimeoutError(f"{target_ip}:{target_port} stopped answering SubscribeCOV renewals")
+                    next_renew = now
                 if now >= next_renew:
                     invoke_id = (invoke_id % 250) + 1
                     renew_npdu = build_subscribe_cov(
@@ -1124,6 +1130,8 @@ def stream_cov(
                         confirmed=confirmed, lifetime_s=lifetime_s, dnet=dnet, dadr=dadr,
                     )
                     sock.sendto(encode_unicast_npdu(renew_npdu), (target_ip, target_port))
+                    renew_deadline = now + timeout
+                    renew_tries += 1
                     next_renew = now + max(5.0, lifetime_s * 0.8)
                 sock.settimeout(min(0.25, max(0.05, end_at - now)))
                 try:
@@ -1139,6 +1147,18 @@ def stream_cov(
                 apdu = bacnet.parse_apdu(npdu.payload)
                 if apdu is None:
                     continue
+                if (
+                    renew_deadline is not None
+                    and (src_ip, src_port) == peer
+                    and apdu.pdu_type in bacnet.RESPONSE_PDUS
+                    and apdu.invoke_id == invoke_id
+                ):
+                    renew = decode_client_response(apdu, src_ip) or {}
+                    if not renew.get("ok"):
+                        raise ValueError(f"{target_ip}:{target_port} refused SubscribeCOV renewal: {renew.get('error')}")
+                    renew_deadline = None
+                    renew_tries = 0
+                    continue
                 is_unconf_cov = apdu.pdu_type == bacnet.PDU_UNCONFIRMED and apdu.service == 2
                 is_conf_cov = apdu.pdu_type == bacnet.PDU_CONFIRMED and apdu.service == 1
                 if is_unconf_cov or is_conf_cov:
@@ -1147,7 +1167,9 @@ def stream_cov(
                     ev["ts_iso"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
                     events.append(ev)
                     if is_conf_cov and apdu.invoke_id is not None:
-                        ack = b"\x01\x00" + bytes([0x20, apdu.invoke_id & 0xFF, 1])
+                        ack = bacnet.build_npdu(
+                            bytes([0x20, apdu.invoke_id & 0xFF, 1]), dnet=npdu.snet, dadr=npdu.sadr or b""
+                        )
                         sock.sendto(encode_unicast_npdu(ack), (src_ip, src_port))
                     if on_event is not None:
                         on_event(ev)

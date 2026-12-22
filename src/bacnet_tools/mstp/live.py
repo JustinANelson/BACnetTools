@@ -37,6 +37,8 @@ from ..device import (
     PROP_VENDOR_NAME,
     BacnetPoint,
     VirtualDevice,
+    collect_object_list,
+    walk_completeness,
 )
 from ..pcapio import encode_pcap, read_capture
 from .analysis import AnalysisConfig, analyze
@@ -105,12 +107,12 @@ class DeviceController:
             self._cond.notify_all()
             return out
 
-    def wait_response(self, invoke_id: int, timeout: float = 3.0) -> dict:
+    def wait_response(self, invoke_id: int, timeout: float = 3.0, src: int | None = None) -> dict:
         deadline = time.monotonic() + timeout
         with self._cond:
             while True:
                 for resp in reversed(self.node.responses):
-                    if resp.get("invoke_id") == invoke_id:
+                    if resp.get("invoke_id") == invoke_id and (src is None or resp.get("src") == src):
                         return dict(resp)
                 rem = deadline - time.monotonic()
                 if rem <= 0:
@@ -142,7 +144,7 @@ class DeviceController:
                         array_index: int | None = None, timeout: float = 3.0) -> dict:
         iid = self.send_read_property(dst_mac, obj_type, instance, prop_id, array_index)
         try:
-            return self.wait_response(iid, timeout=timeout)
+            return self.wait_response(iid, timeout=timeout, src=dst_mac)
         except TimeoutError:
             return {"ok": False, "error": "timeout"}
 
@@ -158,7 +160,7 @@ class DeviceController:
         timeout: float = 3.0,
     ) -> dict:
         iid = self.send_write_property(dst_mac, obj_type, instance, prop_id, value, value_type, priority)
-        return self.wait_response(iid, timeout=timeout)
+        return self.wait_response(iid, timeout=timeout, src=dst_mac)
 
     def walk_peer(self, dst_mac: int, device_instance: int | None = None, timeout: float = 3.0) -> dict:
         if device_instance is None:
@@ -179,21 +181,22 @@ class DeviceController:
         vendor_name = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_VENDOR_NAME, timeout=timeout).get("value")
         model_name = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_MODEL_NAME, timeout=timeout).get("value")
 
-        obj_ids: list[tuple[int, int]] = []
-        cnt_r = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_OBJECT_LIST, array_index=0, timeout=timeout)
-        if cnt_r.get("ok") and isinstance(cnt_r.get("value"), int):
-            for idx in range(1, cnt_r["value"] + 1):
-                item = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_OBJECT_LIST, array_index=idx, timeout=timeout)
-                v = item.get("value")
-                if isinstance(v, tuple) and len(v) == 2:
-                    obj_ids.append((int(v[0]), int(v[1])))
+        dev_inst = device_instance
+        obj_ids, expected, missing = collect_object_list(
+            lambda idx: self._read_peer_sync(
+                dst_mac, OBJ_DEVICE, dev_inst, PROP_OBJECT_LIST, array_index=idx, timeout=timeout
+            )
+        )
 
         objects = []
+        unread = 0
         for ot, inst in obj_ids:
             if ot == OBJ_DEVICE and inst == device_instance:
                 continue
             nr = self._read_peer_sync(dst_mac, ot, inst, PROP_OBJECT_NAME, timeout=timeout)
             vr = self._read_peer_sync(dst_mac, ot, inst, PROP_PRESENT_VALUE, timeout=timeout)
+            if "timeout" in (nr.get("error"), vr.get("error")):
+                unread += 1
             objects.append({
                 "obj_type": ot,
                 "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
@@ -212,6 +215,7 @@ class DeviceController:
             "vendor_name": vendor_name,
             "model_name": model_name,
             "objects": objects,
+            **walk_completeness(expected, missing, unread),
         }
 
     def inspect_peer_object(self, dst_mac: int, obj_type: int, instance: int, timeout: float = 3.0) -> dict:

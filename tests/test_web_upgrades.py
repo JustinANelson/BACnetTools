@@ -16,7 +16,8 @@ from bacnet_tools.web import WorkbenchManager, make_server
 def _req(port: int, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        headers = {}
+        conn.request("GET", "/api/token")
+        headers = {"X-BACnet-Token": json.loads(conn.getresponse().read())["token"]}
         payload = None
         if body is not None:
             payload = json.dumps(body).encode("utf-8")

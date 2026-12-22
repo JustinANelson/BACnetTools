@@ -261,7 +261,7 @@ def _decode_app_value(b: bytes, i: int):
     if num == 5 and ln == 8:
         return num, struct.unpack(">d", v)[0], nxt
     if num == 7 and ln >= 1:
-        return num, v[1:].decode("utf-8", "replace"), nxt
+        return num, bacnet.decode_char_string(v), nxt
     if num == 8 and ln >= 1:
         unused = v[0]
         bits = []
@@ -362,6 +362,24 @@ def _encode_error(invoke_id: int, service: int, err_class: int, err_code: int) -
         + bytes([0x50, invoke_id, service])
         + encode_app_enum(err_class)
         + encode_app_enum(err_code)
+    )
+
+
+def _encode_wpm_error(
+    invoke_id: int, err_class: int, err_code: int, obj_type: int, instance: int, prop_id: int
+) -> bytes:
+    """WritePropertyMultiple-Error: the error plus the first write that failed."""
+    return (
+        b"\x01\x00"
+        + bytes([0x50, invoke_id, SVC_WRITE_PROPERTY_MULTIPLE])
+        + encode_ctx_open(0)
+        + encode_app_enum(err_class)
+        + encode_app_enum(err_code)
+        + encode_ctx_close(0)
+        + encode_ctx_open(1)
+        + encode_ctx_object_id(0, obj_type, instance)
+        + encode_ctx_unsigned(1, prop_id)
+        + encode_ctx_close(1)
     )
 
 
@@ -811,7 +829,7 @@ class VirtualDevice:
                     return (
                         DATA_NOT_EXPECTING_REPLY,
                         src_mac,
-                        _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE),
+                        _encode_wpm_error(invoke_id, ERR_CLASS_PROPERTY, ERR_INVALID_DATA_TYPE, obj_type, inst, prop_id),
                     )
                 app_tag, py_val, after_val = val
                 t_close = _read_tag(b, after_val)
@@ -826,7 +844,7 @@ class VirtualDevice:
                         return (
                             DATA_NOT_EXPECTING_REPLY,
                             src_mac,
-                            _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, ERR_CLASS_PROPERTY, ERR_VALUE_OUT_OF_RANGE),
+                            _encode_wpm_error(invoke_id, ERR_CLASS_PROPERTY, ERR_VALUE_OUT_OF_RANGE, obj_type, inst, prop_id),
                         )
                     priority = p_val
                     i = t_prio[5]
@@ -835,7 +853,7 @@ class VirtualDevice:
                     return (
                         DATA_NOT_EXPECTING_REPLY,
                         src_mac,
-                        _encode_error(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE, err[0], err[1]),
+                        _encode_wpm_error(invoke_id, err[0], err[1], obj_type, inst, prop_id),
                     )
         return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_simple_ack(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE))
 
@@ -942,6 +960,74 @@ def build_write_property(
     return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
 
 
+def _decode_wpm_error(b: bytes, i: int, out: dict) -> dict:
+    """Fill `out` from a WritePropertyMultiple-Error body, starting after opening tag 0.
+
+    `first_failed` is (obj_type, instance, prop_id): writes ahead of it were applied.
+    """
+    v0 = _decode_app_value(b, i)
+    v1 = _decode_app_value(b, v0[2]) if v0 else None
+    out["error"] = f"class={v0[1] if v0 else '?'} code={v1[1] if v1 else '?'}"
+    t_close = _read_tag(b, v1[2]) if v1 else None
+    t_open = _read_tag(b, t_close[5]) if t_close else None
+    t_obj = _read_tag(b, t_open[5]) if t_open else None
+    t_prop = _read_tag(b, t_obj[5]) if t_obj else None
+    if t_prop and t_obj[1] and t_obj[0] == 0 and t_obj[4] == 4 and t_prop[1] and t_prop[0] == 1:
+        oid = int.from_bytes(b[t_obj[3] : t_obj[3] + 4], "big")
+        prop = int.from_bytes(b[t_prop[3] : t_prop[3] + t_prop[4]], "big")
+        out["first_failed"] = (oid >> 22, oid & 0x3FFFFF, prop)
+    return out
+
+
+def collect_object_list(read_index, *, max_consecutive_failures: int = 3) -> tuple[list[tuple[int, int]], int | None, list[int]]:
+    """Read a Device object-list one array element at a time.
+
+    `read_index(i)` returns a decoded ReadProperty response. Returns
+    `(object_ids, expected_count, missing_indexes)`; `expected_count` is None if
+    the array size could not be read. Failed elements get a second pass, unless the
+    device stopped answering altogether.
+    """
+    size = read_index(0)
+    if not size.get("ok") or not isinstance(size.get("value"), int):
+        return [], None, []
+    expected = int(size["value"])
+    found: dict[int, tuple[int, int]] = {}
+    pending = list(range(1, expected + 1))
+    for _pass in range(2):
+        failures = 0
+        for idx in pending:
+            res = read_index(idx)
+            val = res.get("value")
+            if res.get("ok") and isinstance(val, tuple) and len(val) == 2:
+                found[idx] = (int(val[0]), int(val[1]))
+                failures = 0
+                continue
+            failures += 1
+            if failures >= max_consecutive_failures:
+                break
+        pending = [i for i in pending if i not in found]
+        if not pending or failures >= max_consecutive_failures:
+            break
+    return [found[i] for i in sorted(found)], expected, pending
+
+
+def walk_completeness(expected: int | None, missing: list[int], unread: int) -> dict:
+    """Describe how much of a device walk succeeded, for merging into the walk result."""
+    warnings = []
+    if expected is None:
+        warnings.append("object-list could not be read")
+    if missing:
+        warnings.append(f"{len(missing)} of {expected} object-list entries could not be read")
+    if unread:
+        warnings.append(f"{unread} object(s) did not answer when their values were read")
+    return {
+        "complete": not warnings,
+        "expected_objects": expected,
+        "missing_indexes": missing,
+        "warnings": warnings,
+    }
+
+
 def decode_client_response(apdu: bacnet.Apdu, src: int | str) -> dict | None:
     """Decode a confirmed-service response (SimpleAck/ComplexAck/Error/Reject/Abort)."""
     if apdu.pdu_type not in bacnet.RESPONSE_PDUS:
@@ -952,12 +1038,19 @@ def decode_client_response(apdu: bacnet.Apdu, src: int | str) -> dict | None:
         "service": apdu.service_name,
         "ok": apdu.pdu_type in (bacnet.PDU_SIMPLE_ACK, bacnet.PDU_COMPLEX_ACK),
     }
+    if apdu.segmented:  # one segment is not an answer; callers must reassemble first
+        out.update(ok=False, pdu="ComplexAck", error="segmented response was not reassembled")
+        return out
     if apdu.pdu_type == bacnet.PDU_SIMPLE_ACK:
         out["pdu"] = "SimpleAck"
         out["value"] = "ok"
         return out
     if apdu.pdu_type == bacnet.PDU_ERROR:
         out["pdu"] = "Error"
+        if apdu.service == SVC_WRITE_PROPERTY_MULTIPLE:
+            t_open = _read_tag(apdu.body, 0)
+            if t_open and t_open[1] and t_open[0] == 0 and t_open[2] == 6:
+                return _decode_wpm_error(apdu.body, t_open[5], out)
         v0 = _decode_app_value(apdu.body, 0)
         v1 = _decode_app_value(apdu.body, v0[2]) if v0 else None
         out["error"] = f"class={v0[1] if v0 else '?'} code={v1[1] if v1 else '?'}"

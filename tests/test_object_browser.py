@@ -115,7 +115,7 @@ class ObjectBrowserUdpAndWebTests(unittest.TestCase):
             def post(path, body):
                 req = urllib.request.Request(
                     base + path, data=json.dumps(body).encode(),
-                    headers={"Content-Type": "application/json"}, method="POST",
+                    headers={"Content-Type": "application/json", "X-BACnet-Token": mgr.token}, method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=3) as r:
                     return json.loads(r.read())

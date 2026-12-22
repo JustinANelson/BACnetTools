@@ -5,6 +5,29 @@ All notable changes to BACnetTools will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - Unreleased
+
+### Security
+- The web server refuses requests with an unrecognized `Host` or a foreign `Origin`, and POST/DELETE now need the per-run token from `GET /api/token` in an `X-BACnet-Token` header. **Scripts that call the web API must send this header.**
+
+### Fixed
+- **Override ledger**:
+  - A write without a priority is recorded at priority 16, where BACnet applies it, so Release All really releases it.
+  - Releasing a single point clears its ledger entry, in the web UI and the shell.
+  - WritePropertyMultiple writes are tracked, including those applied before a failed one.
+  - Out-of-service is restored by Release All. Unanswered and queued writes are tracked as unconfirmed.
+  - The ledger is saved to `~/.bacnet_tools/ledger.db` and shared by the web UI and shell. Overrides from earlier sessions are released only when named explicitly.
+  - The shell accepts `release-all` as well as `release_all`, and `set` sends numbers as numbers instead of text that controllers reject.
+- **Client data integrity**:
+  - A lost segment is requested again, or the read fails; it is no longer skipped.
+  - ReadRange and alarm queries accept segmented replies.
+  - Replies are accepted only from the addressed device, and only for the requested service.
+  - Walks and snapshots retry missing points and report `complete` and `warnings`.
+  - `ip cov --listen` fails if the device refuses the subscription or stops answering renewals.
+  - Segment and COV acknowledgements reach devices behind routers.
+  - UCS-2, UCS-4 and DBCS text decodes correctly.
+  - WritePropertyMultiple errors show the error class, code, and first failed write.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

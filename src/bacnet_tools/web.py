@@ -1,18 +1,26 @@
 """Local Engineering Workbench web server for BACnet MS/TP and BACnet/IP (stdlib only).
 
 Binds to 127.0.0.1 by default; the API exposes raw bus/network data, so only widen --host deliberately.
+
+Every request must name this server in `Host` and, if a browser sends `Origin`, come from
+its own pages. POST and DELETE also need the per-run token from GET /api/token in the
+X-BACnet-Token header. Together these stop other web sites from commanding equipment.
 """
 
 from __future__ import annotations
 
 import base64
 import datetime
+import hmac
+import ipaddress
 import json
+import secrets
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from . import bacnet
 from .bip.analysis import BipAnalysisConfig, analyze_bip
@@ -31,13 +39,13 @@ from .bip.client import (
     write_property_multiple,
 )
 from .bip.compare import compare_bip
-from .bip.live import BipDeviceController, BipLiveSession, udp_source, virtual_lan_source
+from .bip.live import BipDeviceController, BipLiveSession, _parse_addr, udp_source, virtual_lan_source
 from .bip.scenarios import BIP_SCENARIOS
 from .bip.sim import simulate_bip
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE, BacnetPoint, VirtualDevice
 from .doctor import list_network_interfaces, run_doctor
 from .html_report import render_html_report
-from .ledger import OverrideLedger
+from .ledger import OverrideLedger, applied_writes, is_release, release_command
 from .mstp.analysis import AnalysisConfig, analyze
 from .mstp.compare import compare as compare_mstp
 from .mstp.live import DeviceController, LiveSession, open_serial, serial_source, virtual_bus_source
@@ -51,7 +59,7 @@ from .profiles import delete_profile, list_profiles, save_profile
 from .siemens.adapters import parse_p2_pcap_bytes, scan_p2_hosts
 from .siemens.p1 import P1Burst, analyze_p1_bursts
 from .siemens.p2 import analyze_p2_packets
-from .snapshot import diff_snapshots
+from .snapshot import diff_snapshots, snapshot_warnings
 from .topology import build_topology, render_topology_mermaid, render_topology_svg
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -86,17 +94,118 @@ def _parse_dadr(spec: str | None) -> bytes:
     return bytes.fromhex(s.replace(":", "").replace("-", ""))
 
 
+def _host_allowed(host_header: str | None, bound_host: str) -> bool:
+    """Accept IP literals, localhost, this machine's name, and the --host value.
+
+    DNS rebinding needs a domain name the attacker controls, so IP literals are safe.
+    """
+    try:
+        name = urlsplit(f"//{host_header or ''}").hostname
+    except ValueError:
+        return False
+    if not name:
+        return False
+    if name in {"localhost", bound_host.lower(), socket.gethostname().lower()}:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _mstp_link(sess) -> str:
+    """Name of the MS/TP trunk a session is attached to (a MAC means nothing without it)."""
+    return str(getattr(sess, "source", "")).split(" (")[0]
+
+
 class WorkbenchManager:
     """Holds the active live session (if any), override ledger, safe-mode flag, and last analysis."""
 
-    def __init__(self, initial_session=None, *, read_only: bool = False):
+    def __init__(self, initial_session=None, *, read_only: bool = False, ledger: OverrideLedger | None = None):
         self._lock = threading.Lock()
         self.session = initial_session
         self._owns_session = False
         self.last_analysis: dict | None = None
-        self.ledger = OverrideLedger()
+        self.ledger = ledger if ledger is not None else OverrideLedger()
+        self.token = secrets.token_urlsafe(32)
         self.read_only = bool(read_only)
         self.read_only_locked = bool(read_only)
+
+    def track_write(self, *, value, value_type=None, old_value=None, confirmed: bool = True, **slot) -> None:
+        """Reflect a write in the ledger: a new override, or the release of an existing one."""
+        if is_release(slot["prop_id"], value, value_type):
+            if confirmed:
+                self.ledger.release_slot(**slot)
+            return
+        self.ledger.record(
+            ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            old_value=old_value, new_value=value, confirmed=confirmed, **slot,
+        )
+
+    def tracked_write(self, send, *, value, value_type=None, old_value=None, **slot) -> dict:
+        """Run `send()` and track it; an unanswered write is tracked as unconfirmed."""
+        try:
+            res = send()
+        except TimeoutError:
+            self.track_write(value=value, value_type=value_type, old_value=old_value, confirmed=False, **slot)
+            raise
+        if res.get("ok"):
+            self.track_write(value=value, value_type=value_type, old_value=old_value, **slot)
+        return res
+
+    def release_overrides(self, ids: list[int] | None = None) -> dict:
+        """Release active overrides: the given ids, or everything written in this session.
+
+        Entries from earlier sessions need explicit ids, because the same address may
+        be a different controller if this computer has moved to another site.
+        """
+        entries = self.ledger.active()
+        if ids is None:
+            chosen = [e for e in entries if e["this_session"]]
+        else:
+            wanted = {int(i) for i in ids}
+            chosen = [e for e in entries if e["id"] in wanted]
+        sess = self.get_session()
+        released: list[int] = []
+        failed: list[dict] = []
+        for e in chosen:
+            if e["id"] not in {a["id"] for a in self.ledger.active()}:
+                released.append(e["id"])  # an earlier release covered the same priority slot
+                continue
+            cmd = release_command(e)
+            slot = {k: e[k] for k in (
+                "transport", "target", "port", "dnet", "dadr", "obj_type", "instance", "prop_id", "priority", "link",
+            )}
+            try:
+                if e["transport"] == "mstp":
+                    if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
+                        raise ValueError("no active MS/TP session")
+                    if e["link"] and e["link"] != _mstp_link(sess):
+                        raise ValueError(f"written on MS/TP trunk {e['link']}, but {_mstp_link(sess)} is active")
+                    res = sess.device.write_peer_property(
+                        int(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), int(e["prop_id"]),
+                        cmd["value"], value_type=cmd["value_type"], priority=cmd["priority"],
+                    )
+                else:
+                    res = write_property(
+                        str(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), cmd["value"],
+                        prop_id=int(e["prop_id"]), value_type=cmd["value_type"], priority=cmd["priority"],
+                        target_port=int(e["port"] or DEFAULT_BIP_PORT), dnet=e["dnet"], dadr=_parse_dadr(e["dadr"]),
+                    )
+                if not res.get("ok"):
+                    raise ValueError(res.get("error") or "write failed")
+            except Exception as exc:  # keep going: one dead controller must not block the rest
+                failed.append({"id": e["id"], "error": str(exc)})
+                continue
+            self.ledger.release_slot(**slot)
+            released.append(e["id"])
+        return {
+            "ok": not failed,
+            "released": released,
+            "failed": failed,
+            "not_attempted": [e["id"] for e in entries if e not in chosen],
+        }
 
     def get_session(self):
         with self._lock:
@@ -157,6 +266,26 @@ class WorkbenchManager:
 def make_handler(session_or_mgr):
     mgr = session_or_mgr if isinstance(session_or_mgr, WorkbenchManager) else WorkbenchManager(session_or_mgr)
 
+    def _track_wpm(body: dict, writes: list[tuple], port: int, dnet: int | None, res: dict | None) -> None:
+        for (ot, inst, prop, val, vtype, prio), confirmed in applied_writes(writes, res):
+            mgr.track_write(
+                value=val, value_type=vtype, confirmed=confirmed, transport="ip", target=str(body["target_ip"]),
+                port=port, dnet=dnet, dadr=str(body.get("dadr") or ""), obj_type=ot, instance=inst,
+                prop_id=prop, priority=prio,
+            )
+
+    def _ip_slot(body: dict) -> dict:
+        return {
+            "transport": "ip",
+            "target": str(body["target_ip"]),
+            "port": int(body.get("port") or DEFAULT_BIP_PORT),
+            "dnet": int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
+            "dadr": str(body.get("dadr") or ""),
+            "obj_type": body["obj_type"],
+            "instance": int(body["instance"]),
+            "prop_id": int(body.get("prop_id", PROP_PRESENT_VALUE)),
+        }
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "bacnet-tools"
 
@@ -184,7 +313,28 @@ def make_handler(session_or_mgr):
             raw = self._read_bytes()
             return json.loads(raw.decode("utf-8")) if raw else {}
 
+        def _guard(self, *, mutating: bool = False) -> bool:
+            """Refuse requests that did not come from this server's own pages or a local script."""
+            host = self.headers.get("Host")
+            origin = self.headers.get("Origin")
+            token = self.headers.get("X-BACnet-Token") or ""
+            if not _host_allowed(host, str(getattr(self.server, "bound_host", ""))):
+                error = "unrecognized Host header"
+            elif origin is not None and urlsplit(origin).netloc.lower() != str(host).lower():
+                error = "cross-origin request refused"
+            elif mutating and not hmac.compare_digest(token.encode(), mgr.token.encode()):
+                error = "missing or expired X-BACnet-Token (get one from /api/token, or reload the page)"
+            else:
+                return True
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if 0 < length <= 1024 * 1024:
+                self.rfile.read(length)  # let small clients read the refusal instead of a reset
+            self._json({"error": error}, 403)
+            return False
+
         def do_GET(self):  # noqa: N802
+            if not self._guard():
+                return
             url = urlparse(self.path)
             q = parse_qs(url.query)
             sess = mgr.get_session()
@@ -197,10 +347,16 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "app.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/api/doctor":
                 self._json(run_doctor())
+            elif url.path == "/api/token":
+                self._json({"token": mgr.token})
             elif url.path == "/api/safe-mode":
                 self._json({"read_only": mgr.read_only, "locked": mgr.read_only_locked})
             elif url.path == "/api/ledger":
-                self._json({"entries": mgr.ledger.all_entries(), "active_count": len(mgr.ledger.active())})
+                active = mgr.ledger.active()
+                self._json({
+                    "entries": mgr.ledger.all_entries(), "active": active,
+                    "active_count": len(active), "error": mgr.ledger.error,
+                })
             elif url.path == "/api/ledger.csv":
                 self._send(200, mgr.ledger.to_csv().encode("utf-8"), "text/csv; charset=utf-8",
                            {"Content-Disposition": 'attachment; filename="override-ledger.csv"'})
@@ -306,6 +462,8 @@ def make_handler(session_or_mgr):
                 self._json({"error": "not found"}, 404)
 
         def do_DELETE(self):  # noqa: N802
+            if not self._guard(mutating=True):
+                return
             url = urlparse(self.path)
             q = parse_qs(url.query)
             if url.path == "/api/profiles":
@@ -322,6 +480,8 @@ def make_handler(session_or_mgr):
             self._json({"error": "not found"}, 404)
 
         def do_POST(self):  # noqa: N802
+            if not self._guard(mutating=True):
+                return
             url = urlparse(self.path)
             q = parse_qs(url.query)
             sess = mgr.get_session()
@@ -377,33 +537,11 @@ def make_handler(session_or_mgr):
                     if mgr.read_only_locked:
                         self._json({"error": "server is locked in Read-Only Safe Mode"}, 403)
                         return
-                    released = []
-                    failed = []
-                    for e in mgr.ledger.active():
-                        try:
-                            if e["transport"] == "mstp":
-                                if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
-                                    failed.append({"id": e["id"], "error": "no active MS/TP session"})
-                                    continue
-                                r = sess.device.write_peer_property(
-                                    int(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]),
-                                    int(e["prop_id"]), 0, value_type="null", priority=int(e["priority"] or 8),
-                                )
-                            else:
-                                r = write_property(
-                                    str(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]),
-                                    0, prop_id=int(e["prop_id"]), value_type="null", priority=int(e["priority"] or 8),
-                                    target_port=int(e["port"] or DEFAULT_BIP_PORT),
-                                    dnet=e["dnet"], dadr=_parse_dadr(e["dadr"]),
-                                )
-                            if r.get("ok"):
-                                mgr.ledger.mark_released(e["id"])
-                                released.append(e["id"])
-                            else:
-                                failed.append({"id": e["id"], "error": r.get("error", "write failed")})
-                        except Exception as exc:
-                            failed.append({"id": e["id"], "error": str(exc)})
-                    self._json({"ok": len(failed) == 0, "released": released, "failed": failed})
+                    self._json(mgr.release_overrides(body.get("ids")))
+                    return
+
+                if url.path == "/api/ledger/dismiss":
+                    self._json({"ok": True, "dismissed": mgr.ledger.dismiss(list(body["ids"]))})
                     return
 
                 if url.path == "/api/analyze/compare":
@@ -470,13 +608,21 @@ def make_handler(session_or_mgr):
                         )
                         for w in body.get("writes", [])
                     ]
-                    res = write_property_multiple(
-                        str(body["target_ip"]), writes,
-                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
-                        timeout=float(body.get("timeout") or 3.0),
-                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
-                        dadr=_parse_dadr(body.get("dadr")),
-                    )
+                    dnet = int(body["dnet"]) if body.get("dnet") not in (None, "") else None
+                    port = int(body.get("port") or DEFAULT_BIP_PORT)
+                    res = None
+                    try:
+                        res = write_property_multiple(
+                            str(body["target_ip"]), writes,
+                            target_port=port,
+                            timeout=float(body.get("timeout") or 3.0),
+                            dnet=dnet,
+                            dadr=_parse_dadr(body.get("dadr")),
+                        )
+                    except TimeoutError:
+                        _track_wpm(body, writes, port, dnet, None)
+                        raise
+                    _track_wpm(body, writes, port, dnet, res)
                     self._json(res)
                     return
 
@@ -594,6 +740,7 @@ def make_handler(session_or_mgr):
                     self._json(res)
                     return
                 if url.path == "/api/ip/relinquish":
+                    prio = int(body.get("priority") or 8)
                     res = write_property(
                         str(body["target_ip"]),
                         _parse_obj_type(body["obj_type"]),
@@ -601,13 +748,15 @@ def make_handler(session_or_mgr):
                         0,
                         prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
                         value_type="null",
-                        priority=int(body.get("priority") or 8),
+                        priority=prio,
                         target_port=int(body.get("port") or DEFAULT_BIP_PORT),
                         bind_ip=str(body.get("bind") or "0.0.0.0"),
                         timeout=float(body.get("timeout") or 3.0),
                         dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
                         dadr=_parse_dadr(body.get("dadr")),
                     )
+                    if res.get("ok"):
+                        mgr.ledger.release_slot(**_ip_slot(body), priority=prio)
                     self._json(res)
                     return
                 if url.path == "/api/ip/walk":
@@ -636,7 +785,10 @@ def make_handler(session_or_mgr):
                     return
                 if url.path == "/api/snapshot/diff":
                     changes = diff_snapshots(body["before"], body["after"])
-                    self._json({"ok": True, "changes": changes})
+                    self._json({
+                        "ok": True, "changes": changes,
+                        "warnings": snapshot_warnings(body["before"], body["after"]),
+                    })
                     return
                 if url.path == "/api/ip/read":
                     res = read_property(
@@ -653,35 +805,26 @@ def make_handler(session_or_mgr):
                     self._json(res)
                     return
                 if url.path == "/api/ip/write":
-                    res = write_property(
-                        str(body["target_ip"]),
-                        _parse_obj_type(body["obj_type"]),
-                        int(body["instance"]),
-                        body["value"],
-                        prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
-                        value_type=body.get("value_type") or None,
-                        priority=int(body["priority"]) if body.get("priority") not in (None, "") else None,
-                        target_port=int(body.get("port") or DEFAULT_BIP_PORT),
-                        bind_ip=str(body.get("bind") or "0.0.0.0"),
-                        timeout=float(body.get("timeout") or 3.0),
-                        dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
-                        dadr=_parse_dadr(body.get("dadr")),
+                    prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
+                    slot = _ip_slot(body)
+                    vtype = body.get("value_type") or None
+                    res = mgr.tracked_write(
+                        lambda: write_property(
+                            slot["target"],
+                            _parse_obj_type(body["obj_type"]),
+                            slot["instance"],
+                            body["value"],
+                            prop_id=slot["prop_id"],
+                            value_type=vtype,
+                            priority=prio,
+                            target_port=slot["port"],
+                            bind_ip=str(body.get("bind") or "0.0.0.0"),
+                            timeout=float(body.get("timeout") or 3.0),
+                            dnet=slot["dnet"],
+                            dadr=_parse_dadr(body.get("dadr")),
+                        ),
+                        value=body["value"], value_type=vtype, old_value=body.get("old_value"), priority=prio, **slot,
                     )
-                    if res.get("ok"):
-                        mgr.ledger.record(
-                            ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                            transport="ip",
-                            target=str(body["target_ip"]),
-                            port=int(body.get("port") or DEFAULT_BIP_PORT),
-                            dnet=int(body["dnet"]) if body.get("dnet") not in (None, "") else None,
-                            dadr=str(body.get("dadr") or ""),
-                            obj_type=body["obj_type"],
-                            instance=int(body["instance"]),
-                            prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
-                            priority=int(body["priority"]) if body.get("priority") not in (None, "") else 8,
-                            old_value=body.get("old_value"),
-                            new_value=body["value"],
-                        )
                     self._json(res)
                     return
                 if url.path == "/api/ip/bdt":
@@ -719,37 +862,36 @@ def make_handler(session_or_mgr):
                     if url.path == "/api/mstp/write":
                         raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
                         dst = int(raw_dst)
-                        res = sess.device.write_peer_property(
-                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]),
-                            int(body.get("prop_id", PROP_PRESENT_VALUE)), body["value"],
-                            value_type=body.get("value_type") or None,
-                            priority=int(body["priority"]) if body.get("priority") not in (None, "") else None,
-                            timeout=float(body.get("timeout") or 3.0),
+                        prop = int(body.get("prop_id", PROP_PRESENT_VALUE))
+                        prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
+                        vtype = body.get("value_type") or None
+                        res = mgr.tracked_write(
+                            lambda: sess.device.write_peer_property(
+                                dst, _parse_obj_type(body["obj_type"]), int(body["instance"]), prop, body["value"],
+                                value_type=vtype, priority=prio, timeout=float(body.get("timeout") or 3.0),
+                            ),
+                            value=body["value"], value_type=vtype, old_value=body.get("old_value"),
+                            transport="mstp", target=str(dst), link=_mstp_link(sess), obj_type=body["obj_type"],
+                            instance=int(body["instance"]), prop_id=prop, priority=prio,
                         )
-                        if res.get("ok"):
-                            mgr.ledger.record(
-                                ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                                transport="mstp",
-                                target=str(dst),
-                                obj_type=body["obj_type"],
-                                instance=int(body["instance"]),
-                                prop_id=int(body.get("prop_id", PROP_PRESENT_VALUE)),
-                                priority=int(body["priority"]) if body.get("priority") not in (None, "") else 8,
-                                old_value=body.get("old_value"),
-                                new_value=body["value"],
-                            )
                         self._json(res)
                         return
                     if url.path == "/api/mstp/relinquish":
                         raw_dst = body["dst"] if body.get("dst") not in (None, "") else body.get("target_ip")
                         dst = int(raw_dst)
+                        prop = int(body.get("prop_id", PROP_PRESENT_VALUE))
+                        prio = int(body.get("priority") or 8)
                         res = sess.device.write_peer_property(
-                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]),
-                            int(body.get("prop_id", PROP_PRESENT_VALUE)), 0,
+                            dst, _parse_obj_type(body["obj_type"]), int(body["instance"]), prop, 0,
                             value_type="null",
-                            priority=int(body.get("priority") or 8),
+                            priority=prio,
                             timeout=float(body.get("timeout") or 3.0),
                         )
+                        if res.get("ok"):
+                            mgr.ledger.release_slot(
+                                transport="mstp", target=str(dst), link=_mstp_link(sess), obj_type=body["obj_type"],
+                                instance=int(body["instance"]), prop_id=prop, priority=prio,
+                            )
                         self._json(res)
                         return
 
@@ -802,6 +944,15 @@ def make_handler(session_or_mgr):
                     vtype = body.get("value_type")
                     prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
                     iid = sess.device.send_write_property(dst, otype, inst, prop, val, vtype, prio)
+                    where = {"transport": "mstp", "target": str(dst), "link": _mstp_link(sess)}
+                    if is_bip:
+                        ip, port = _parse_addr(dst, sess.device.local_port)
+                        where = {"transport": "ip", "target": ip, "port": port}
+                    if not (is_bip and str(sess.source).startswith("virtual-lan")):  # simulated peers have no real IP
+                        mgr.track_write(
+                            value=val, value_type=vtype, confirmed=False,
+                            obj_type=otype, instance=inst, prop_id=prop, priority=prio, **where,
+                        )
                     self._json({"ok": True, "invoke_id": iid})
                 else:
                     self._json({"error": "not found"}, 404)
@@ -811,9 +962,15 @@ def make_handler(session_or_mgr):
     return Handler
 
 
-def make_server(session, host: str = "127.0.0.1", port: int = 8765, *, read_only: bool = False) -> ThreadingHTTPServer:
-    mgr = session if isinstance(session, WorkbenchManager) else WorkbenchManager(session, read_only=read_only)
+def make_server(
+    session, host: str = "127.0.0.1", port: int = 8765, *, read_only: bool = False, ledger: OverrideLedger | None = None
+) -> ThreadingHTTPServer:
+    if isinstance(session, WorkbenchManager):
+        mgr = session
+    else:
+        mgr = WorkbenchManager(session, read_only=read_only, ledger=ledger)
     srv = ThreadingHTTPServer((host, port), make_handler(mgr))
     srv.daemon_threads = True
     srv.workbench_mgr = mgr  # type: ignore[attr-defined]
+    srv.bound_host = host  # type: ignore[attr-defined]
     return srv

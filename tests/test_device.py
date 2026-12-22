@@ -234,7 +234,7 @@ class VirtualBusWebAndCliTests(unittest.TestCase):
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{port}{path}",
                     data=json.dumps(body).encode(),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "X-BACnet-Token": srv.workbench_mgr.token},
                     method="POST",
                 )
                 with urllib.request.urlopen(req) as r:

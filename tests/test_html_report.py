@@ -53,6 +53,7 @@ class WorkbenchWebTests(unittest.TestCase):
         req = urllib.request.Request(self.base + path, data=body, method=method)
         if body is not None:
             req.add_header("Content-Type", ctype)
+            req.add_header("X-BACnet-Token", self.mgr.token)
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.headers.get_content_type(), r.read()
 
