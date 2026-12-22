@@ -245,13 +245,21 @@ class WalkTests(DeviceCase):
     def _index(apdu):
         return apdu.body[-1] if apdu.service == 12 and apdu.body[-2:-1] == b"\x29" else None
 
+    @staticmethod
+    def _no_batches(apdu, addr, sock):
+        """Refuse ReadPropertyMultiple and whole-list reads, so entries are read one at a time."""
+        if apdu.service == 14 or (apdu.service == 12 and apdu.body[-2:] == b"\x19\x4c"):
+            reply(sock, addr, bytes([0x60, apdu.invoke_id, 9]))
+            return True
+        return False
+
     def test_full_walk_reports_complete(self):
         d = self.fake()
         res = client.walk_device("127.0.0.1", target_port=d.port, timeout=0.5)
         self.assertEqual((res["complete"], res["warnings"], len(res["objects"])), (True, [], 8))
 
     def test_unreadable_entry_is_reported(self):
-        d = self.fake(hook=lambda a, _addr, _s: self._index(a) == 3)
+        d = self.fake(hook=lambda a, addr, s: self._no_batches(a, addr, s) or self._index(a) == 3)
         res = client.walk_device("127.0.0.1", target_port=d.port, timeout=0.05)
         self.assertFalse(res["complete"])
         self.assertEqual((res["missing_indexes"], len(res["objects"])), ([3], 7))
@@ -260,7 +268,9 @@ class WalkTests(DeviceCase):
     def test_second_pass_recovers_a_flaky_entry(self):
         drops = [0]
 
-        def hook(a, _addr, _s):
+        def hook(a, addr, s):
+            if self._no_batches(a, addr, s):
+                return True
             if self._index(a) == 3 and drops[0] < 2:  # first try and its retry
                 drops[0] += 1
                 return True

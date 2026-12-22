@@ -95,6 +95,7 @@ ERR_CLASS_OBJECT = 1
 ERR_CLASS_PROPERTY = 2
 ERR_CLASS_SERVICES = 5
 ERR_INVALID_DATA_TYPE = 9
+ABORT_SEGMENTATION_NOT_SUPPORTED = 4
 ERR_SERVICE_REQUEST_DENIED = 29
 ERR_UNKNOWN_OBJECT = 31
 ERR_UNKNOWN_PROPERTY = 32
@@ -389,6 +390,10 @@ def _encode_simple_ack(invoke_id: int, service: int) -> bytes:
 
 def _encode_reject(invoke_id: int, reason: int) -> bytes:
     return b"\x01\x00" + bytes([0x60, invoke_id, reason])
+
+
+def _encode_abort(invoke_id: int, reason: int) -> bytes:
+    return b"\x01\x00" + bytes([0x71, invoke_id, reason])
 
 
 @dataclass
@@ -858,8 +863,20 @@ class VirtualDevice:
         return (DATA_NOT_EXPECTING_REPLY, src_mac, _encode_simple_ack(invoke_id, SVC_WRITE_PROPERTY_MULTIPLE))
 
     def handle_npdu_apdu(self, npdu: bacnet.Npdu, apdu: bacnet.Apdu, src_mac: int) -> tuple[int, int, bytes] | None:
-        if npdu.network_message is not None:
-            return None
+        """Answer one request as `(frame_type, destination_mac, reply_npdu)`, or None if there is no reply."""
+        if npdu.network_message is not None or npdu.dnet not in (None, 0xFFFF):
+            return None  # network-layer traffic, or addressed to a station on another network
+        res = self._handle_apdu(apdu, src_mac)
+        if res is None or res[1] == BROADCAST:
+            return res
+        frame_type, dst, reply = res
+        answer = bacnet.parse_npdu(reply)
+        if apdu.max_apdu is not None and answer is not None and len(answer.payload) > apdu.max_apdu:
+            reply = _encode_abort(apdu.invoke_id or 0, ABORT_SEGMENTATION_NOT_SUPPORTED)
+        # A request from behind a router carries its origin in SNET/SADR; the reply must go back there.
+        return frame_type, dst, bacnet.reroute_npdu(reply, dnet=npdu.snet, dadr=npdu.sadr or b"")
+
+    def _handle_apdu(self, apdu: bacnet.Apdu, src_mac: int) -> tuple[int, int, bytes] | None:
         if apdu.pdu_type == bacnet.PDU_UNCONFIRMED:
             if apdu.service == UNCONF_WHO_IS:
                 return self._handle_who_is(apdu)
@@ -904,6 +921,11 @@ def build_who_is(low: int | None = None, high: int | None = None) -> bytes:
     return payload
 
 
+def _read_header(segmented: bool) -> bytes:
+    """First two octets of a read request: accepts 1476-octet APDUs, in segments or not."""
+    return b"\x02\x75" if segmented else b"\x00\x05"
+
+
 def build_read_property(
     invoke_id: int,
     obj_type: int,
@@ -913,11 +935,13 @@ def build_read_property(
     *,
     dnet: int | None = None,
     dadr: bytes = b"",
+    segmented: bool = True,
 ) -> bytes:
+    """Build a ReadProperty NPDU; `segmented` says whether the caller can reassemble a segmented reply."""
     body = encode_ctx_object_id(0, obj_type, instance) + encode_ctx_unsigned(1, prop_id)
     if array_index is not None:
         body += encode_ctx_unsigned(2, array_index)
-    npdu = b"\x01\x04" + bytes([0x02, 0x75, invoke_id & 0xFF, SVC_READ_PROPERTY]) + body
+    npdu = b"\x01\x04" + _read_header(segmented) + bytes([invoke_id & 0xFF, SVC_READ_PROPERTY]) + body
     return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
 
 
@@ -979,20 +1003,75 @@ def _decode_wpm_error(b: bytes, i: int, out: dict) -> dict:
     return out
 
 
-def collect_object_list(read_index, *, max_consecutive_failures: int = 3) -> tuple[list[tuple[int, int]], int | None, list[int]]:
-    """Read a Device object-list one array element at a time.
+def read_in_batches(items: list, read_batch, size: int) -> dict:
+    """Read `items` up to `size` at a time, adapting to what the device accepts.
 
-    `read_index(i)` returns a decoded ReadProperty response. Returns
+    `read_batch(chunk)` returns `(response, {item: result})`. A refused batch is split,
+    and the size grows again unless the reply was too big. Stops early if the device
+    does not support batches or stops answering. Items absent from the result still
+    have to be read one at a time.
+    """
+    results: dict = {}
+    pos = timeouts = 0
+    limit = size = max(1, size)
+    while pos < len(items):
+        chunk = items[pos : pos + size]
+        resp, got = read_batch(chunk)
+        if resp.get("ok") and got:
+            results.update(got)
+            pos += len(chunk)
+            timeouts = 0
+            size = min(limit, size * 2)
+            continue
+        timed_out = resp.get("error") == "timeout"
+        timeouts = timeouts + 1 if timed_out else 0
+        if timeouts >= 2 or _rejected_service(resp):
+            break
+        if len(chunk) == 1:
+            if not results:
+                break
+            pos += 1
+            continue
+        size = len(chunk) // 2
+        if timed_out or resp.get("pdu") == "Abort":
+            limit = size
+    return results
+
+
+def _rejected_service(resp: dict) -> bool:
+    return resp.get("pdu") == "Reject" and resp.get("error") == "reason=9"  # unrecognized-service
+
+
+def _object_ids(value: object) -> list[tuple[int, int]]:
+    """Object identifiers in a decoded object-list value, which may hold just one."""
+    entries = [value] if isinstance(value, tuple) else value if isinstance(value, list) else []
+    return [(int(v[0]), int(v[1])) for v in entries if isinstance(v, tuple) and len(v) == 2]
+
+
+def collect_object_list(
+    read_index, *, expected: int | None = None, read_batch=None, batch_size: int = 1, read_all=None,
+    max_consecutive_failures: int = 3,
+) -> tuple[list[tuple[int, int]], int | None, list[int]]:
+    """Read a Device object-list, in batches where possible, else one array element at a time.
+
+    `read_index(i)` returns a decoded ReadProperty response, `read_batch` is as for
+    `read_in_batches`, and `read_all()` reads the whole array at once. Returns
     `(object_ids, expected_count, missing_indexes)`; `expected_count` is None if
     the array size could not be read. Failed elements get a second pass, unless the
     device stopped answering altogether.
     """
-    size = read_index(0)
-    if not size.get("ok") or not isinstance(size.get("value"), int):
-        return [], None, []
-    expected = int(size["value"])
-    found: dict[int, tuple[int, int]] = {}
+    if expected is None:
+        size = read_index(0)
+        if not size.get("ok") or not isinstance(size.get("value"), int):
+            return [], None, []
+        expected = int(size["value"])
     pending = list(range(1, expected + 1))
+    found: dict[int, tuple[int, int]] = read_in_batches(pending, read_batch, batch_size) if read_batch else {}
+    if not found and read_all is not None and expected > 1:
+        ids = _object_ids(read_all().get("value"))
+        if len(ids) == expected:
+            found = dict(enumerate(ids, start=1))
+    pending = [i for i in pending if i not in found]
     for _pass in range(2):
         failures = 0
         for idx in pending:
@@ -1009,6 +1088,100 @@ def collect_object_list(read_index, *, max_consecutive_failures: int = 3) -> tup
         if not pending or failures >= max_consecutive_failures:
             break
     return [found[i] for i in sorted(found)], expected, pending
+
+
+def walk_objects(read, read_many, instance: int) -> dict:
+    """Read a device's identity and every object's name, value and units.
+
+    `read(obj_type, instance, prop, index=None)` and `read_many(specs)` send one
+    ReadProperty or ReadPropertyMultiple and return the decoded response, with
+    `error` set to "timeout" when nothing answered. Devices without
+    ReadPropertyMultiple are read one property at a time.
+    """
+    identity = (PROP_OBJECT_NAME, PROP_VENDOR_NAME, PROP_MODEL_NAME, PROP_MAX_APDU_LENGTH_ACCEPTED)
+    resp = read_many([(OBJ_DEVICE, instance, [*identity, (PROP_OBJECT_LIST, 0)])])
+    batched = not _rejected_service(resp)
+    props = _rpm_values(resp).get((OBJ_DEVICE, instance))
+    if props is None:
+        props = {(p, None): read(OBJ_DEVICE, instance, p).get("value") for p in identity[:3]}
+    max_apdu = props.get((PROP_MAX_APDU_LENGTH_ACCEPTED, None))
+    if not isinstance(max_apdu, int):
+        max_apdu = 480
+
+    def read_indexes(chunk: list[int]) -> tuple[dict, dict]:
+        r = read_many([(OBJ_DEVICE, instance, [(PROP_OBJECT_LIST, i) for i in chunk])])
+        vals = _rpm_values(r).get((OBJ_DEVICE, instance), {})
+        return r, {i: v for (p, i), v in vals.items() if p == PROP_OBJECT_LIST and isinstance(v, tuple) and len(v) == 2}
+
+    def read_all() -> dict:
+        return read(OBJ_DEVICE, instance, PROP_OBJECT_LIST)
+
+    size = props.get((PROP_OBJECT_LIST, 0))
+    # Batch sizes come from typical reply sizes: about 15 octets a list entry and 55 an object.
+    obj_ids, expected, missing = collect_object_list(
+        lambda i: read(OBJ_DEVICE, instance, PROP_OBJECT_LIST, i),
+        expected=size if isinstance(size, int) else None,
+        read_batch=read_indexes if batched else None,
+        batch_size=min(60, max_apdu // 15),
+        read_all=read_all,
+    )
+    if expected is None:  # no array access: ask for the whole list at once
+        whole = read_all()
+        if whole.get("ok"):
+            obj_ids = _object_ids(whole.get("value"))
+            expected = len(obj_ids)
+
+    targets = [oid for oid in obj_ids if oid != (OBJ_DEVICE, instance)]
+
+    def read_values(chunk: list[tuple[int, int]]) -> tuple[dict, dict]:
+        r = read_many([(ot, inst, [PROP_OBJECT_NAME, PROP_PRESENT_VALUE, PROP_UNITS]) for ot, inst in chunk])
+        return r, {oid: vals for oid, vals in _rpm_values(r).items() if oid in chunk}
+
+    values = read_in_batches(targets, read_values, min(25, max_apdu // 55)) if batched else {}
+    unread = silent = 0
+    objects = []
+    for ot, inst in targets:
+        vals = values.get((ot, inst))
+        if vals is None and silent < 3:
+            name, value = read(ot, inst, PROP_OBJECT_NAME), read(ot, inst, PROP_PRESENT_VALUE)
+            vals = {(PROP_OBJECT_NAME, None): name.get("value") if name.get("ok") else None,
+                    (PROP_PRESENT_VALUE, None): value.get("value") if value.get("ok") else None}
+            if "timeout" in (name.get("error"), value.get("error")):
+                unread += 1
+            silent = silent + 1 if name.get("error") == value.get("error") == "timeout" else 0
+        elif vals is None:  # the device stopped answering; don't wait for every remaining object
+            vals = {}
+            unread += 1
+        uid = vals.get((PROP_UNITS, None))
+        objects.append({
+            "obj_type": ot,
+            "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
+            "instance": inst,
+            "name": vals.get((PROP_OBJECT_NAME, None)),
+            "present_value": vals.get((PROP_PRESENT_VALUE, None)),
+            "units": uid,
+            "unit_name": bacnet.ENGINEERING_UNITS.get(uid) if isinstance(uid, int) else None,
+        })
+    return {
+        "instance": instance,
+        "name": props.get((PROP_OBJECT_NAME, None)),
+        "vendor_name": props.get((PROP_VENDOR_NAME, None)),
+        "model_name": props.get((PROP_MODEL_NAME, None)),
+        "objects": objects,
+        **walk_completeness(expected, missing, unread),
+    }
+
+
+def _rpm_values(resp: dict) -> dict[tuple[int, int], dict[tuple[int, int | None], object]]:
+    """Index a decoded ReadPropertyMultiple reply: {object: {(property, array_index): value}}, errors left out."""
+    if not resp.get("ok"):
+        return {}
+    return {
+        (e["obj_type"], e["instance"]): {
+            (p["property"], p.get("array_index")): p["value"] for p in e["properties"] if "value" in p
+        }
+        for e in resp.get("objects") or []
+    }
 
 
 def walk_completeness(expected: int | None, missing: list[int], unread: int) -> dict:
@@ -1066,7 +1239,9 @@ def decode_client_response(apdu: bacnet.Apdu, src: int | str) -> dict | None:
 
     # ComplexAck
     out["pdu"] = "ComplexAck"
-    if apdu.service == SVC_READ_PROPERTY:
+    if apdu.service == SVC_READ_PROPERTY_MULTIPLE:
+        out["objects"] = decode_rpm_ack(apdu)
+    elif apdu.service == SVC_READ_PROPERTY:
         b = apdu.body
         t0 = _read_tag(b, 0)
         t1 = _read_tag(b, t0[5]) if t0 else None
@@ -1097,20 +1272,27 @@ def decode_client_response(apdu: bacnet.Apdu, src: int | str) -> dict | None:
 
 def build_read_property_multiple(
     invoke_id: int,
-    specs: list[tuple[int, int, list[int]]],
+    specs: list[tuple[int, int, list]],
     *,
     dnet: int | None = None,
     dadr: bytes = b"",
+    segmented: bool = True,
 ) -> bytes:
-    """Build a ReadPropertyMultiple NPDU for [(obj_type, instance, [prop_id, ...]), ...]."""
+    """Build a ReadPropertyMultiple NPDU for [(obj_type, instance, [prop, ...]), ...].
+
+    Each `prop` is a property id, or `(property_id, array_index)` for one array element.
+    """
     body = bytearray()
     for obj_type, instance, props in specs:
         body += encode_ctx_object_id(0, obj_type, instance)
         body += encode_ctx_open(1)
-        for pid in props:
+        for prop in props:
+            pid, index = prop if isinstance(prop, tuple) else (prop, None)
             body += encode_ctx_unsigned(0, pid)
+            if index is not None:
+                body += encode_ctx_unsigned(1, index)
         body += encode_ctx_close(1)
-    npdu = b"\x01\x04" + bytes([0x02, 0x75, invoke_id & 0xFF, SVC_READ_PROPERTY_MULTIPLE]) + bytes(body)
+    npdu = b"\x01\x04" + _read_header(segmented) + bytes([invoke_id & 0xFF, SVC_READ_PROPERTY_MULTIPLE]) + bytes(body)
     return bacnet.reroute_npdu(npdu, dnet=dnet, dadr=dadr)
 
 
@@ -1142,8 +1324,10 @@ def decode_rpm_ack(apdu: bacnet.Apdu) -> list[dict]:
                 break
             prop_id = int.from_bytes(b[tc[3] : tc[3] + tc[4]], "big")
             i = tc[5]
+            entry: dict = {"property": prop_id}
             t_arr = _read_tag(b, i)
             if t_arr and t_arr[1] and t_arr[0] == 3 and t_arr[2] not in (6, 7):
+                entry["array_index"] = int.from_bytes(b[t_arr[3] : t_arr[3] + t_arr[4]], "big")
                 i = t_arr[5]
             t_res = _read_tag(b, i)
             if t_res is None or not t_res[1] or t_res[2] != 6:
@@ -1163,10 +1347,11 @@ def decode_rpm_ack(apdu: bacnet.Apdu) -> list[dict]:
                 vals.append(dv[1])
                 i = dv[2]
             if res_tag == 5 and len(vals) >= 2:
-                props.append({"property": prop_id, "error": f"class={vals[0]} code={vals[1]}"})
+                entry["error"] = f"class={vals[0]} code={vals[1]}"
             else:
-                props.append({"property": prop_id, "value": vals[0] if len(vals) == 1 else vals})
-        out.append({"object": obj_label, "properties": props})
+                entry["value"] = vals[0] if len(vals) == 1 else vals
+            props.append(entry)
+        out.append({"object": obj_label, "obj_type": oid >> 22, "instance": oid & 0x3FFFFF, "properties": props})
     return out
 
 

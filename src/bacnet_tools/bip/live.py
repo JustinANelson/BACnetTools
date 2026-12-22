@@ -33,6 +33,7 @@ from .bvlc import (
     encode_broadcast_npdu,
     encode_unicast_npdu,
 )
+from .foreign import ForeignDeviceRegistration
 from .monitor import BipTrafficLog
 
 EXPORT_PACKETS = 100_000
@@ -230,7 +231,9 @@ class BipLiveSession:
             self.thread.join(timeout=2.0)
 
 
-def udp_source(bind_ip: str = "0.0.0.0", port: int = DEFAULT_BIP_PORT):
+def udp_source(bind_ip: str = "0.0.0.0", port: int = DEFAULT_BIP_PORT, bbmd: tuple[str, int] | None = None):
+    """Listen for BACnet/IP traffic; with `bbmd`, stay registered there to receive its forwarded broadcasts."""
+
     def run(session: BipLiveSession) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -238,13 +241,24 @@ def udp_source(bind_ip: str = "0.0.0.0", port: int = DEFAULT_BIP_PORT):
         sock.bind((bind_ip, port))
         sock.settimeout(0.2)
         try:
+            reg = ForeignDeviceRegistration((socket.gethostbyname(bbmd[0]), bbmd[1])) if bbmd else None
             while not session.stop_event.is_set():
+                if reg is not None:
+                    renewal = reg.poll(time.monotonic())
+                    session.error = reg.problem
+                    if renewal:
+                        try:
+                            sock.sendto(renewal, reg.bbmd)
+                        except OSError as exc:  # e.g. network down for a moment: keep listening and retry
+                            session.error = f"cannot reach BBMD {reg.bbmd[0]}:{reg.bbmd[1]}: {exc}"
                 try:
                     data, (src_ip, src_port) = sock.recvfrom(4096)
-                except TimeoutError:
+                except (TimeoutError, ConnectionResetError):  # Windows reports an unreachable BBMD as a reset
                     continue
                 pkt = decode_bvlc(data, ts_ns=time.time_ns(), src_ip=src_ip, src_port=src_port,
                                   dst_ip=bind_ip, dst_port=port)
+                if pkt is not None and reg is not None:
+                    reg.on_packet(pkt, time.monotonic())
                 if pkt is not None:
                     session.ingest([pkt])
         finally:

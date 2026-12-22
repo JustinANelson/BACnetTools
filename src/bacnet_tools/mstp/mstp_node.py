@@ -13,6 +13,7 @@ from .. import bacnet
 from ..device import (
     VirtualDevice,
     build_read_property,
+    build_read_property_multiple,
     build_who_is,
     decode_client_response,
 )
@@ -20,9 +21,15 @@ from ..device import (
     build_write_property as _build_write_property,
 )
 from .frames import (
+    BACNET_DATA_TYPES,
     BROADCAST,
     DATA_EXPECTING_REPLY,
     DATA_NOT_EXPECTING_REPLY,
+    EXPECTING_REPLY,
+    EXTENDED_DATA_EXPECTING_REPLY,
+    EXTENDED_DATA_NOT_EXPECTING_REPLY,
+    MAX_DATA_LEN,
+    NOT_EXPECTING_REPLY,
     POLL_FOR_MASTER,
     REPLY_POSTPONED,
     REPLY_TO_POLL_FOR_MASTER,
@@ -109,7 +116,14 @@ class MstpMasterNode:
         iid = self._alloc_invoke_id()
         meta = {"invoke_id": iid, "service": "ReadProperty", "dst": dst, "obj_type": obj_type, "instance": instance, "prop_id": prop_id}
         self._pending_requests[iid] = meta
-        self.queue_frame(DATA_EXPECTING_REPLY, dst, build_read_property(iid, obj_type, instance, prop_id, array_index), meta)
+        self.queue_frame(DATA_EXPECTING_REPLY, dst, build_read_property(iid, obj_type, instance, prop_id, array_index, segmented=False), meta)
+        return iid
+
+    def send_read_property_multiple(self, dst: int, specs: list) -> int:
+        iid = self._alloc_invoke_id()
+        meta = {"invoke_id": iid, "service": "ReadPropertyMultiple", "dst": dst}
+        self._pending_requests[iid] = meta
+        self.queue_frame(DATA_EXPECTING_REPLY, dst, build_read_property_multiple(iid, specs, segmented=False), meta)
         return iid
 
     def send_write_property(
@@ -130,14 +144,24 @@ class MstpMasterNode:
         return iid
 
     def _emit(self, ftype: int, dst: int, data: bytes = b"") -> bytes:
+        if len(data) > MAX_DATA_LEN:  # larger NPDUs travel in the matching extended frame type
+            ftype = {
+                DATA_EXPECTING_REPLY: EXTENDED_DATA_EXPECTING_REPLY,
+                DATA_NOT_EXPECTING_REPLY: EXTENDED_DATA_NOT_EXPECTING_REPLY,
+            }.get(ftype, ftype)
         return build_frame(ftype, dst, self.ts, data)
+
+    def note_activity(self, now_ns: int) -> None:
+        """Octets are arriving: restart the silence timers so a long frame is not talked over."""
+        self.last_bus_activity_ns = now_ns
+        self.state_entered_ns = now_ns
 
     def _enter(self, state: str, now_ns: int) -> None:
         self.state = state
         self.state_entered_ns = now_ns
 
     def _observe_bus_apdu(self, frame: MstpFrame, now_ns: int) -> None:
-        if frame.frame_type not in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY) or not frame.data:
+        if frame.frame_type not in BACNET_DATA_TYPES or not frame.data:
             return
         npdu = bacnet.parse_npdu(frame.data)
         if npdu is None or npdu.network_message is not None:
@@ -220,7 +244,7 @@ class MstpMasterNode:
             return []
 
         if self.state == "WAIT_FOR_REPLY":
-            if frame.dst == self.ts and frame.frame_type in (DATA_NOT_EXPECTING_REPLY, REPLY_POSTPONED):
+            if frame.dst == self.ts and frame.frame_type in NOT_EXPECTING_REPLY | {REPLY_POSTPONED}:
                 return self._use_token(now_ns)
             return []
 
@@ -237,7 +261,7 @@ class MstpMasterNode:
         if frame.frame_type == TEST_REQUEST and frame.dst == self.ts:
             return [self._emit(TEST_RESPONSE, frame.src, frame.data)]
 
-        if frame.frame_type in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY) and frame.dst in (self.ts, BROADCAST):
+        if frame.frame_type in BACNET_DATA_TYPES and frame.dst in (self.ts, BROADCAST):
             npdu = bacnet.parse_npdu(frame.data)
             if npdu is not None:
                 apdu = bacnet.parse_apdu(npdu.payload)
@@ -245,7 +269,7 @@ class MstpMasterNode:
                     reply = self.device.handle_npdu_apdu(npdu, apdu, frame.src)
                     if reply is not None:
                         rtype, rdst, rdata = reply
-                        if frame.frame_type == DATA_EXPECTING_REPLY and frame.dst == self.ts:
+                        if frame.frame_type in EXPECTING_REPLY and frame.dst == self.ts:
                             if self.cfg.reply_mode == "postponed":
                                 self.queue_frame(rtype, rdst, rdata)
                                 return [self._emit(REPLY_POSTPONED, frame.src)]

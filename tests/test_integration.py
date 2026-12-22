@@ -231,10 +231,10 @@ class ArchitectureTests(unittest.TestCase):
     PURE = [
         "bacnet", "decode", "device", "html_report", "snapshot",
         "vendors", "ledger", "topology", "checklist",
-        "mstp/crc", "mstp/frames", "mstp/framer", "mstp/mstp_node",
+        "mstp/crc", "mstp/cobs", "mstp/frames", "mstp/framer", "mstp/mstp_node",
         "mstp/analysis", "mstp/compare", "mstp/report", "mstp/monitor",
         "mstp/sim", "mstp/scenarios",
-        "bip/bvlc", "bip/analysis", "bip/compare", "bip/report",
+        "bip/bvlc", "bip/foreign", "bip/analysis", "bip/compare", "bip/report",
         "bip/monitor", "bip/sim", "bip/scenarios",
         "siemens/p1", "siemens/p2",
     ]

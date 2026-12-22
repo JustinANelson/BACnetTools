@@ -538,11 +538,9 @@ def cmd_mstp_device(args) -> int:
 
 def cmd_ip_discover(args) -> int:
     from .bip.client import discover
+    from .bip.foreign import parse_bbmd
 
-    bbmd = None
-    if args.bbmd:
-        ip, _, p = args.bbmd.partition(":")
-        bbmd = (ip, int(p) if p else DEFAULT_BIP_PORT)
+    bbmd = parse_bbmd(args.bbmd)
     devs = discover(
         bind_ip=args.bind,
         port=args.port,
@@ -717,6 +715,7 @@ def cmd_ip_fdt(args) -> int:
 
 
 def _make_bip_session(args):
+    from .bip.foreign import parse_bbmd
     from .bip.live import BipLiveSession, bip_replay_source, udp_source
 
     vendors = parse_vendor_map(args.vendor_map)
@@ -724,7 +723,7 @@ def _make_bip_session(args):
         return (BipLiveSession(f"replay {Path(args.replay).name}", vendors, record_all=bool(args.record)),
                 bip_replay_source(args.replay, args.speed, args.loop))
     return (BipLiveSession(f"udp {args.bind}:{args.port}", vendors, record_all=bool(args.record)),
-            udp_source(args.bind, args.port))
+            udp_source(args.bind, args.port, parse_bbmd(args.bbmd)))
 
 
 def cmd_ip_monitor(args) -> int:
@@ -1259,6 +1258,7 @@ def _add_mstp_source_args(p: argparse.ArgumentParser) -> None:
 def _add_bip_source_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--bind", default="0.0.0.0", help="local bind IP (default 0.0.0.0)")
     p.add_argument("--port", type=int, default=DEFAULT_BIP_PORT, help="UDP port (default 47808)")
+    p.add_argument("--bbmd", metavar="IP:PORT", help="stay registered with this BBMD to see its broadcasts")
     p.add_argument("--replay", metavar="PCAP", help="replay a BACnet/IP capture instead of live UDP")
     p.add_argument("--speed", type=float, default=1.0, help="replay speed multiplier; 0 = as fast as possible")
     p.add_argument("--loop", action="store_true", help="repeat the replay forever")

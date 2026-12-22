@@ -39,6 +39,7 @@ from .bip.client import (
     write_property_multiple,
 )
 from .bip.compare import compare_bip
+from .bip.foreign import parse_bbmd
 from .bip.live import BipDeviceController, BipLiveSession, _parse_addr, udp_source, virtual_lan_source
 from .bip.scenarios import BIP_SCENARIOS
 from .bip.sim import simulate_bip
@@ -238,8 +239,10 @@ class WorkbenchManager:
             sess = BipLiveSession(f"virtual-lan (Device,{instance})", dict(bacnet.VENDOR_NAMES), device=ctrl)
             target = virtual_lan_source(ctrl)
         elif mode == "bip-udp":
-            sess = BipLiveSession(f"udp {bind_ip}:{udp_port}", dict(bacnet.VENDOR_NAMES))
-            target = udp_source(bind_ip, udp_port)
+            bbmd = parse_bbmd(params.get("bbmd"))
+            via = f" via BBMD {bbmd[0]}:{bbmd[1]}" if bbmd else ""
+            sess = BipLiveSession(f"udp {bind_ip}:{udp_port}{via}", dict(bacnet.VENDOR_NAMES))
+            target = udp_source(bind_ip, udp_port, bbmd)
         else:
             raise ValueError(f"unknown session mode: {mode}")
 
@@ -685,10 +688,6 @@ def make_handler(session_or_mgr):
 
                 # BACnet/IP Explorer client endpoints
                 if url.path == "/api/ip/discover":
-                    bbmd = None
-                    if body.get("bbmd"):
-                        ip, _, p = str(body["bbmd"]).partition(":")
-                        bbmd = (ip.strip(), int(p) if p else DEFAULT_BIP_PORT)
                     req_port = int(body["port"]) if body.get("port") not in (None, "") else DEFAULT_BIP_PORT
                     devs, fallback = discover_with_meta(
                         bind_ip=str(body.get("bind") or "0.0.0.0"),
@@ -698,7 +697,7 @@ def make_handler(session_or_mgr):
                         low=int(body["low"]) if body.get("low") not in (None, "") else None,
                         high=int(body["high"]) if body.get("high") not in (None, "") else None,
                         timeout=float(body.get("timeout") or 2.0),
-                        bbmd=bbmd,
+                        bbmd=parse_bbmd(body.get("bbmd")),
                     )
                     self._json({"ok": True, "devices": devs, "fallback_port": fallback})
                     return

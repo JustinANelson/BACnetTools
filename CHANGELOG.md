@@ -5,6 +5,24 @@ All notable changes to BACnetTools will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased
+
+### Added
+- **MS/TP extended frames** (up to 1497-octet NPDUs) are decoded, analyzed and sent. They used to be counted as header CRC errors, which made healthy newer devices look like wiring faults.
+- Captures made with `tcpdump -i any` on Linux (SLL2) open.
+- `ip monitor`, `ip serve` and the web UI's UDP listener accept a BBMD and stay registered with it, so broadcasts from other subnets keep arriving. Problems show as the session error.
+
+### Changed
+- **Python 3.11 or newer is required**; 3.10 reached end of life in October 2026.
+- **Walks are much faster**: object lists and values are read in batches sized to the device, on BACnet/IP and MS/TP. A 300-point controller takes about 50 requests instead of 345. Devices that refuse batches are still read one property at a time.
+- MS/TP walks include units.
+- Discovery through a BBMD fails with a clear message if the BBMD refuses or does not answer, instead of finding nothing.
+
+### Fixed
+- The virtual device answers requests from behind a router, ignores requests addressed to other networks, and aborts a reply that is larger than the client accepts.
+- Long MS/TP frames at low baud rates are no longer abandoned part-way, and the active node no longer transmits over a reply that is still arriving.
+- A walk stops waiting for a device that has gone silent, and reports the rest as unread.
+
 ## [0.3.1] - Unreleased
 
 ### Security

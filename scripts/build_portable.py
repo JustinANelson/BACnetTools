@@ -1,6 +1,6 @@
 """Build a zero-install, single-file portable archive (`dist/bacnet-tools.pyz`).
 
-Requires only Python 3.10+ on the target machine and no administrator privileges.
+Requires only Python 3.11+ on the target machine and no administrator privileges.
 Optionally bundle a Windows embeddable Python ZIP (`--embed-python`) into a
 ready-to-run folder for machines that do not even have Python installed.
 """

@@ -26,6 +26,7 @@ UNCONFIRMED_SERVICES = {
 
 PDU_CONFIRMED, PDU_UNCONFIRMED, PDU_SIMPLE_ACK, PDU_COMPLEX_ACK = 0, 1, 2, 3
 PDU_SEGMENT_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT = 4, 5, 6, 7
+MAX_APDU_SIZES = {0: 50, 1: 128, 2: 206, 3: 480, 4: 1024, 5: 1476}
 RESPONSE_PDUS = frozenset({PDU_SIMPLE_ACK, PDU_COMPLEX_ACK, PDU_ERROR, PDU_REJECT, PDU_ABORT})
 
 
@@ -51,6 +52,7 @@ class Apdu:
     more_follows: bool = False
     seq_num: int | None = None
     window_size: int | None = None
+    max_apdu: int | None = None  # confirmed requests: the largest reply APDU the client accepts
 
     @property
     def service_name(self) -> str:
@@ -143,7 +145,8 @@ def parse_apdu(b: bytes) -> Apdu | None:
             seq = b[3] if seg else None
             win = b[4] if seg else None
             i = 3 + (2 if seg else 0)
-            return Apdu(ptype, b[i], b[2], seg, b[i + 1 :], more_follows=more, seq_num=seq, window_size=win)
+            return Apdu(ptype, b[i], b[2], seg, b[i + 1 :], more_follows=more, seq_num=seq, window_size=win,
+                        max_apdu=MAX_APDU_SIZES.get(b[1] & 0x0F))
         if ptype == PDU_UNCONFIRMED:
             return Apdu(ptype, b[1], None, False, b[2:])
         if ptype in (PDU_SIMPLE_ACK, PDU_ERROR):

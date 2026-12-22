@@ -4,7 +4,7 @@ Supports:
 - LINKTYPE_BACNET_MS_TP (165)
 - LINKTYPE_ETHERNET (1, including 802.1Q/QinQ VLAN tags)
 - LINKTYPE_RAW (101)
-- LINKTYPE_LINUX_SLL (113)
+- LINKTYPE_LINUX_SLL (113) and LINKTYPE_LINUX_SLL2 (276), written by `tcpdump -i any`
 - LINKTYPE_NULL (0)
 
 Timestamps are kept as integer nanoseconds.
@@ -24,8 +24,9 @@ LINKTYPE_ETHERNET = 1
 LINKTYPE_RAW = 101
 LINKTYPE_LINUX_SLL = 113
 LINKTYPE_BACNET_MS_TP = 165
+LINKTYPE_LINUX_SLL2 = 276
 
-IP_LINKTYPES = frozenset({LINKTYPE_NULL, LINKTYPE_ETHERNET, LINKTYPE_RAW, LINKTYPE_LINUX_SLL})
+IP_LINKTYPES = frozenset({LINKTYPE_NULL, LINKTYPE_ETHERNET, LINKTYPE_RAW, LINKTYPE_LINUX_SLL, LINKTYPE_LINUX_SLL2})
 
 
 class CaptureError(ValueError):
@@ -123,6 +124,11 @@ def _extract_ipv4(linktype: int, payload: bytes) -> bytes | None:
             return None
         etype = struct.unpack_from(">H", payload, 14)[0]
         return payload[16:] if etype == 0x0800 else None
+    if linktype == LINKTYPE_LINUX_SLL2:
+        if len(payload) < 20:
+            return None
+        etype = struct.unpack_from(">H", payload, 0)[0]
+        return payload[20:] if etype == 0x0800 else None
     if linktype == LINKTYPE_ETHERNET:
         if len(payload) < 14:
             return None

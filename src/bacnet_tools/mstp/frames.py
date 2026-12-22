@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .cobs import decode_extended, encode_extended
 from .crc import data_crc, header_crc
 
 PREAMBLE = b"\x55\xff"
 BROADCAST = 255
 MAX_DATA_LEN = 501
+MAX_EXTENDED_DATA_LEN = 1500
+MIN_COBS_LENGTH, MAX_COBS_LENGTH = 5, 2043  # Length field limits for COBS-encoded frames
 HEADER_WIRE_BYTES = 8  # preamble(2) + type + dst + src + len(2) + header CRC
 
 TOKEN = 0
@@ -19,6 +22,13 @@ TEST_RESPONSE = 4
 DATA_EXPECTING_REPLY = 5
 DATA_NOT_EXPECTING_REPLY = 6
 REPLY_POSTPONED = 7
+EXTENDED_DATA_EXPECTING_REPLY = 32
+EXTENDED_DATA_NOT_EXPECTING_REPLY = 33
+IPV6_ENCAPSULATION = 34
+
+EXPECTING_REPLY = frozenset({DATA_EXPECTING_REPLY, EXTENDED_DATA_EXPECTING_REPLY})
+NOT_EXPECTING_REPLY = frozenset({DATA_NOT_EXPECTING_REPLY, EXTENDED_DATA_NOT_EXPECTING_REPLY})
+BACNET_DATA_TYPES = EXPECTING_REPLY | NOT_EXPECTING_REPLY  # frames that carry an NPDU
 
 FRAME_TYPE_NAMES = {
     TOKEN: "Token",
@@ -29,6 +39,9 @@ FRAME_TYPE_NAMES = {
     DATA_EXPECTING_REPLY: "DataExpectingReply",
     DATA_NOT_EXPECTING_REPLY: "DataNotExpectingReply",
     REPLY_POSTPONED: "ReplyPostponed",
+    EXTENDED_DATA_EXPECTING_REPLY: "ExtendedDataExpectingReply",
+    EXTENDED_DATA_NOT_EXPECTING_REPLY: "ExtendedDataNotExpectingReply",
+    IPV6_ENCAPSULATION: "IPv6Encapsulation",
 }
 
 
@@ -38,8 +51,31 @@ def frame_type_name(frame_type: int) -> str:
     return "Proprietary" if frame_type >= 128 else "Reserved"
 
 
+def is_cobs_type(frame_type: int) -> bool:
+    """True for extended frame types, whose data and CRC are COBS-encoded."""
+    return 32 <= frame_type <= 127
+
+
+def length_ok(frame_type: int, length: int) -> bool:
+    """True if the header Length field is legal for this frame type."""
+    if is_cobs_type(frame_type):
+        return length == 0 or MIN_COBS_LENGTH <= length <= MAX_COBS_LENGTH
+    return length <= MAX_DATA_LEN
+
+
+def decode_data_field(frame_type: int, field: bytes) -> tuple[bytes, bool]:
+    """Decode everything after the header -> (data, crc_ok)."""
+    if is_cobs_type(frame_type):
+        return decode_extended(field)
+    data = field[:-2]
+    return data, data_crc(data) == field[-2] | (field[-1] << 8)
+
+
 def wire_bytes_for(length: int) -> int:
-    """Bytes on the wire for a well-formed frame with `length` data octets."""
+    """Bytes on the wire for a well-formed frame whose header Length field is `length`.
+
+    This holds for extended frames too: their Length counts the encoded data and CRC, less two.
+    """
     return HEADER_WIRE_BYTES + (length + 2 if length else 0)
 
 
@@ -65,8 +101,8 @@ class MstpFrame:
 
     @property
     def wire_bytes(self) -> int:
-        if not self.header_crc_ok and self.raw:
-            return len(self.raw)  # length field is untrusted
+        if self.raw and (not self.header_crc_ok or (is_cobs_type(self.frame_type) and not self.data_crc_ok)):
+            return len(self.raw)  # length field is untrusted, or the frame was cut short
         return wire_bytes_for(self.length)
 
 
@@ -79,14 +115,20 @@ def build_frame(
     corrupt_header: bool = False,
     corrupt_data: bool = False,
 ) -> bytes:
-    if len(data) > MAX_DATA_LEN:
-        raise ValueError(f"MS/TP data field limited to {MAX_DATA_LEN} octets")
-    hdr = bytes([frame_type, dst, src, len(data) >> 8, len(data) & 0xFF])
+    extended = is_cobs_type(frame_type) and bool(data)
+    limit = MAX_EXTENDED_DATA_LEN if extended else MAX_DATA_LEN
+    if len(data) > limit:
+        raise ValueError(f"MS/TP data field limited to {limit} octets")
+    field_bytes = encode_extended(data, corrupt=corrupt_data) if extended else b""
+    length = len(field_bytes) - 2 if extended else len(data)
+    hdr = bytes([frame_type, dst, src, length >> 8, length & 0xFF])
     hcrc = header_crc(hdr)
     if corrupt_header:
         hcrc ^= 0x5A
     out = PREAMBLE + hdr + bytes([hcrc])
-    if data:
+    if extended:
+        out += field_bytes
+    elif data:
         dcrc = data_crc(data)
         if corrupt_data:
             dcrc ^= 0x1234
@@ -112,10 +154,8 @@ def decode_frame(buf: bytes, ts_ns: int = 0) -> MstpFrame | None:
     if length == 0:
         return MstpFrame(ts_ns, ftype, dst, src, 0, b"", True, True, bytes(buf[:8]))
     need = HEADER_WIRE_BYTES + length + 2
-    payload = bytes(buf[8 : 8 + length])
-    if len(buf) < need or length > MAX_DATA_LEN:
+    if len(buf) < need or not length_ok(ftype, length):
+        payload = b"" if is_cobs_type(ftype) else bytes(buf[8 : 8 + length])
         return MstpFrame(ts_ns, ftype, dst, src, length, payload, True, False, bytes(buf))
-    got = buf[8 + length] | (buf[9 + length] << 8)
-    return MstpFrame(
-        ts_ns, ftype, dst, src, length, payload, True, data_crc(payload) == got, bytes(buf[:need])
-    )
+    payload, crc_ok = decode_data_field(ftype, bytes(buf[8:need]))
+    return MstpFrame(ts_ns, ftype, dst, src, length, payload, True, crc_ok, bytes(buf[:need]))

@@ -440,6 +440,7 @@ $("session-form").onsubmit = async e => {
     mac: +$("sess-mac").value,
     bind: $("sess-bind").value.trim(),
     udp_port: +$("sess-uport").value,
+    bbmd: $("sess-bbmd").value.trim(),
     instance: +$("sess-inst").value,
   });
   if (res.error) { showToast(res.error, "err"); return; }

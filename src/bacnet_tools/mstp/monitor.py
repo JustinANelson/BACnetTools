@@ -10,7 +10,7 @@ from collections import Counter, deque
 
 from .. import bacnet
 from ..decode import decode
-from .frames import DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY, POLL_FOR_MASTER, TOKEN, MstpFrame
+from .frames import BACNET_DATA_TYPES, POLL_FOR_MASTER, TOKEN, MstpFrame
 
 QUIET_TYPES = frozenset({TOKEN, POLL_FOR_MASTER})  # housekeeping frames most views hide by default
 UTIL_WINDOW_NS = 10_000_000_000
@@ -51,7 +51,7 @@ class TrafficLog:
         self.total_wire_bytes += e["wire_bytes"]
         if not e["ok"]:
             self.crc_errors += 1
-        if e["service"] and frame.frame_type in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+        if e["service"] and frame.frame_type in BACNET_DATA_TYPES:
             self.service_counts[e["service"]] += 1
         self._window.append((frame.ts_ns, e["wire_bytes"]))
         self._window_bytes += e["wire_bytes"]
@@ -68,7 +68,7 @@ class TrafficLog:
         })
         n["frames"] += 1
         n["last_t"] = e["t"]
-        if frame.frame_type in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+        if frame.frame_type in BACNET_DATA_TYPES:
             n["data_frames"] += 1
         if e["device_instance"] is not None:
             n["device_instance"], n["vendor_id"] = e["device_instance"], e["vendor_id"]

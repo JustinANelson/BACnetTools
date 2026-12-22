@@ -45,3 +45,23 @@ def data_crc(data: bytes) -> int:
     for b in data:
         crc = _data_step(b, crc)
     return (~crc) & 0xFFFF
+
+
+def _crc32k_table() -> tuple[int, ...]:
+    table = []
+    for n in range(256):
+        for _ in range(8):
+            n = (n >> 1) ^ (0xEB31D82E if n & 1 else 0)
+        table.append(n)
+    return tuple(table)
+
+
+_CRC32K = _crc32k_table()
+
+
+def crc32k(data: bytes) -> int:
+    """CRC-32K (Koopman) over an extended frame's encoded data, complemented; sent least-significant byte first."""
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc = (crc >> 8) ^ _CRC32K[(crc ^ b) & 0xFF]
+    return crc ^ 0xFFFFFFFF

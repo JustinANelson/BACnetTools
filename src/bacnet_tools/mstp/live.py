@@ -22,9 +22,7 @@ from ..device import (
     PROP_DESCRIPTION,
     PROP_EVENT_STATE,
     PROP_INACTIVE_TEXT,
-    PROP_MODEL_NAME,
     PROP_OBJECT_IDENTIFIER,
-    PROP_OBJECT_LIST,
     PROP_OBJECT_NAME,
     PROP_OUT_OF_SERVICE,
     PROP_PRESENT_VALUE,
@@ -34,11 +32,9 @@ from ..device import (
     PROP_STATE_TEXT,
     PROP_STATUS_FLAGS,
     PROP_UNITS,
-    PROP_VENDOR_NAME,
     BacnetPoint,
     VirtualDevice,
-    collect_object_list,
-    walk_completeness,
+    walk_objects,
 )
 from ..pcapio import encode_pcap, read_capture
 from .analysis import AnalysisConfig, analyze
@@ -177,46 +173,18 @@ class DeviceController:
         if device_instance is None:
             raise TimeoutError(f"could not determine device instance for MS/TP MAC {dst_mac}")
 
-        dev_name = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_OBJECT_NAME, timeout=timeout).get("value")
-        vendor_name = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_VENDOR_NAME, timeout=timeout).get("value")
-        model_name = self._read_peer_sync(dst_mac, OBJ_DEVICE, device_instance, PROP_MODEL_NAME, timeout=timeout).get("value")
+        def read(ot: int, inst: int, prop: int, idx: int | None = None) -> dict:
+            return self._read_peer_sync(dst_mac, ot, inst, prop, array_index=idx, timeout=timeout)
 
-        dev_inst = device_instance
-        obj_ids, expected, missing = collect_object_list(
-            lambda idx: self._read_peer_sync(
-                dst_mac, OBJ_DEVICE, dev_inst, PROP_OBJECT_LIST, array_index=idx, timeout=timeout
-            )
-        )
+        def read_many(specs: list) -> dict:
+            with self._lock:
+                iid = self.node.send_read_property_multiple(dst_mac, specs)
+            try:
+                return self.wait_response(iid, timeout=timeout, src=dst_mac)
+            except TimeoutError:
+                return {"ok": False, "error": "timeout"}
 
-        objects = []
-        unread = 0
-        for ot, inst in obj_ids:
-            if ot == OBJ_DEVICE and inst == device_instance:
-                continue
-            nr = self._read_peer_sync(dst_mac, ot, inst, PROP_OBJECT_NAME, timeout=timeout)
-            vr = self._read_peer_sync(dst_mac, ot, inst, PROP_PRESENT_VALUE, timeout=timeout)
-            if "timeout" in (nr.get("error"), vr.get("error")):
-                unread += 1
-            objects.append({
-                "obj_type": ot,
-                "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
-                "instance": inst,
-                "name": nr.get("value") if nr.get("ok") else None,
-                "present_value": vr.get("value") if vr.get("ok") else None,
-                "units": None,
-                "unit_name": None,
-            })
-        return {
-            "ip": str(dst_mac),
-            "port": 0,
-            "mac": dst_mac,
-            "instance": device_instance,
-            "name": dev_name,
-            "vendor_name": vendor_name,
-            "model_name": model_name,
-            "objects": objects,
-            **walk_completeness(expected, missing, unread),
-        }
+        return {"ip": str(dst_mac), "port": 0, "mac": dst_mac, **walk_objects(read, read_many, device_instance)}
 
     def inspect_peer_object(self, dst_mac: int, obj_type: int, instance: int, timeout: float = 3.0) -> dict:
         prop_ids = [
@@ -287,6 +255,10 @@ class DeviceController:
             "properties": [{"id": pid, "name": PROPERTIES.get(pid, f"property-{pid}"), "value": val}
                            for pid, val in sorted(props_raw.items())],
         }
+
+    def note_activity(self, now_ns: int) -> None:
+        with self._lock:
+            self.node.note_activity(now_ns)
 
     def tick(self, now_ns: int) -> list[bytes]:
         with self._lock:
@@ -462,6 +434,8 @@ def serial_device_source(ser, device: DeviceController, echo: bool = False):
             while not session.stop_event.is_set():
                 chunk = ser.read(ser.in_waiting or 1)
                 now = time.monotonic_ns() + offset_ns
+                if chunk:
+                    device.note_activity(now)
                 frames = framer.feed(now, chunk) if chunk else framer.flush(now)
                 session.noise_bytes = framer.stats.noise_bytes
                 session.aborted_frames = framer.stats.aborted_frames
