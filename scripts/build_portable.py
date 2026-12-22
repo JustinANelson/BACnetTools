@@ -1,8 +1,8 @@
 """Build a zero-install, single-file portable archive (`dist/bacnet-tools.pyz`).
 
-Requires only Python 3.10+ on the target machine and no administrator privileges.
+Requires only Python 3.11+ on the target machine and no administrator privileges.
 Optionally bundle a Windows embeddable Python ZIP (`--embed-python`) into a
-ready-to-run folder for machines that do not even have Python installed.
+ready-to-run folder, and a zip of it, for machines that do not even have Python installed.
 """
 
 from __future__ import annotations
@@ -44,10 +44,15 @@ def build_embedded_bundle(pyz_path: Path, embed_zip: Path, out_dir: Path) -> Pat
     shutil.copy2(pyz_path, out_dir / "bacnet-tools.pyz")
     (out_dir / "BACnetTools.bat").write_text(
         "@echo off\r\n"
-        "cd /d \"%~dp0\"\r\n"
+        "rem Double-click to open the web UI, or pass any bacnet-tools command, e.g. BACnetTools.bat doctor\r\n"
+        "if not \"%~1\"==\"\" goto command\r\n"
         "\"%~dp0python.exe\" \"%~dp0bacnet-tools.pyz\" ui --open\r\n"
-        "if errorlevel 1 pause\r\n",
+        "if errorlevel 1 pause\r\n"
+        "exit /b\r\n"
+        ":command\r\n"
+        "\"%~dp0python.exe\" \"%~dp0bacnet-tools.pyz\" %*\r\n",
         encoding="utf-8",
+        newline="",
     )
     return out_dir
 
@@ -63,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Built portable archive: {pyz} ({pyz.stat().st_size // 1024} KB)")
     if args.embed_python:
         bundle = build_embedded_bundle(pyz, Path(args.embed_python), Path(args.bundle_dir))
-        print(f"Built zero-install bundle: {bundle}")
+        archive = shutil.make_archive(f"{bundle}-win64", "zip", root_dir=bundle.parent, base_dir=bundle.name)
+        print(f"Built zero-install bundle: {bundle} and {archive}")
     return 0
 
 

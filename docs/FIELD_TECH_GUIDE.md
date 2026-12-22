@@ -26,7 +26,7 @@ python -m bacnet_tools doctor                           # Check COM ports, UDP 4
 
 | Symptom | Likely Cause | What to Check |
 | :--- | :--- | :--- |
-| **No controllers found on `scan`** | Wrong subnet, firewall, or BBMD needed | Run `doctor` to verify NIC IP; try `scan --bbmd <BBMD_IP>:47808` |
+| **No controllers found on `scan`** | Wrong subnet, firewall, or BBMD needed | Run `doctor` to verify NIC IP; try `scan --bbmd <BBMD_IP>:47808`; to watch that subnet live, `ip serve --bbmd <BBMD_IP>:47808` |
 | **UDP 47808 busy** | Another BACnet app (YABE, Niagara) is open | Close the other app or use `--port 47809` with `--bbmd` |
 | **MS/TP trunk slow or dropping** | Baud mismatch, missing EOL resistor, or slow 3rd-party device | Run `mstp autobaud --port COM3` or drop capture into **Capture Analyzer** |
 | **Point won't accept `set`** | Read-only object (e.g. `AI`/`BI`) or higher priority active | Toggle **Out of Service** first, or check **16-Level Priority Array** |

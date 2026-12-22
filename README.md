@@ -1,18 +1,18 @@
 # BACnetTools
 
 [![CI](https://github.com/JustinANelson/BACnetTools/actions/workflows/ci.yml/badge.svg)](https://github.com/JustinANelson/BACnetTools/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
 Full **BACnet/IP** (Annex J BVLC/UDP) and **BACnet MS/TP** (RS-485) tooling suite:
 capture, analyze, compare, live web/terminal monitor, client discovery/read/write/walk,
 and active virtual BACnet devices.
 
-Pure Python (3.10+), **standard library only**. `pyserial` is optional and needed only for live RS-485 MS/TP serial capture/device commands.
+Pure Python (3.11+), **standard library only**. `pyserial` is optional and needed only for live RS-485 MS/TP serial capture/device commands.
 
 ## Features
 
-- **BACnet/IP (Annex J BVLC/UDP)**: BVLC codec (`0x00`–`0x0B`), Ethernet/VLAN/Raw/SLL/Null pcap/pcapng parsing and pcap export, analysis (duplicate device instances, BVLC NAKs, broadcast storms, unanswered requests, app latency), UDP client (`discover`, `read`, `write`, `walk`, `bdt`, `fdt` with routed `DNET`/`DADR` support), and live UDP/virtual-LAN monitor & virtual device.
+- **BACnet/IP (Annex J BVLC/UDP)**: BVLC codec (`0x00`–`0x0B`), Ethernet/VLAN/Raw/SLL/SLL2/Null pcap/pcapng parsing and pcap export, analysis (duplicate device instances, BVLC NAKs, broadcast storms, unanswered requests, app latency), UDP client (`discover`, `read`, `write`, `walk`, `bdt`, `fdt` with routed `DNET`/`DADR` support), and live UDP/virtual-LAN monitor & virtual device.
 - **BACnet MS/TP (RS-485)**: Annex G CRCs, frame codec, stream framer, pcap/pcapng I/O (linktype 165), token/PFM/DER/CRC/vendor-group analysis, live serial monitor, and active `MstpMasterNode` + `VirtualDevice`.
 - **Siemens APOGEE P1 & P2**: Protocol parsing and adapters for Siemens P1 (FLN) and P2 (BLN/ALN) networks.
 - **Field Workbench Web UI**: Local browser-based workbench (`ui --open` or `BACnetTools.bat`) with portable HTML reports and JSON snapshots.
@@ -20,6 +20,10 @@ Pure Python (3.10+), **standard library only**. `pyserial` is optional and neede
 - **Seeded Simulators & Comparison**: Deterministic synthetic captures (`siemens-only`, `mixed-vendor`, `bip-clean`, `bip-broadcast-storm`, `bip-bbmd-trouble`) for hardware-free testing, training, and side-by-side capture diffs.
 
 ## Installation
+
+**Windows, nothing to install:** download `BACnetTools-Portable-win64.zip` from the [latest release](https://github.com/JustinANelson/BACnetTools/releases/latest), unzip it, and double-click `BACnetTools.bat`. Python is included.
+
+From source:
 
 ```bash
 git clone https://github.com/JustinANelson/BACnetTools.git

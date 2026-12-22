@@ -4,7 +4,7 @@ Thank you for your interest in contributing to BACnetTools!
 
 ## Development Setup
 
-BACnetTools is pure Python (3.10+) with **no required runtime dependencies**.
+BACnetTools is pure Python (3.11+) with **no required runtime dependencies**.
 
 ```bash
 git clone https://github.com/JustinANelson/BACnetTools.git
@@ -77,8 +77,8 @@ See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) and [docs/DESIGN.md](./docs/D
 
 ## Code Style
 
-- Python 3.10+ compatible
-- Formatter/linter: `ruff` (`line-length = 120`, `target-version = "py310"` as configured in [pyproject.toml](./pyproject.toml))
+- Python 3.11+ compatible
+- Formatter/linter: `ruff` (`line-length = 120`, `target-version = "py311"` as configured in [pyproject.toml](./pyproject.toml))
 - Preserve existing comments and docstrings unrelated to your changes.
 
 ## Pull Request Checklist

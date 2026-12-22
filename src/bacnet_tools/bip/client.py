@@ -18,9 +18,7 @@ from ..device import (
     PROP_DESCRIPTION,
     PROP_EVENT_STATE,
     PROP_INACTIVE_TEXT,
-    PROP_MODEL_NAME,
     PROP_OBJECT_IDENTIFIER,
-    PROP_OBJECT_LIST,
     PROP_OBJECT_NAME,
     PROP_OUT_OF_SERVICE,
     PROP_PRESENT_VALUE,
@@ -30,8 +28,6 @@ from ..device import (
     PROP_STATE_TEXT,
     PROP_STATUS_FLAGS,
     PROP_UNITS,
-    PROP_VENDOR_NAME,
-    SVC_READ_PROPERTY_MULTIPLE,
     WRITABLE_OBJECT_TYPES,
     build_acknowledge_alarm,
     build_device_comm_control,
@@ -47,14 +43,12 @@ from ..device import (
     build_who_is,
     build_write_property,
     build_write_property_multiple,
-    collect_object_list,
     decode_client_response,
     decode_cov_notification,
     decode_event_summary,
     decode_read_range_ack,
-    decode_rpm_ack,
     parse_i_have,
-    walk_completeness,
+    walk_objects,
 )
 from .bvlc import (
     BVLC_RESULT,
@@ -67,10 +61,10 @@ from .bvlc import (
     encode_distribute_broadcast,
     encode_read_bdt,
     encode_read_fdt,
-    encode_register_foreign_device,
     encode_unicast_npdu,
     encode_write_bdt,
 )
+from .foreign import ForeignDeviceRegistration
 
 
 def _open_udp(bind_ip: str = "0.0.0.0", port: int = 0, broadcast: bool = False) -> socket.socket:
@@ -92,6 +86,25 @@ def _open_discovery_udp(bind_ip: str, port: int) -> tuple[socket.socket, bool]:
         raise
 
 
+def _register_foreign(sock: socket.socket, bbmd: tuple[str, int], wait_s: float = 1.0) -> ForeignDeviceRegistration:
+    """Register with a BBMD and wait briefly for its answer; raises ValueError if it refuses."""
+    reg = ForeignDeviceRegistration((socket.gethostbyname(bbmd[0]), bbmd[1]))
+    deadline = time.monotonic() + wait_s
+    sock.sendto(reg.poll(time.monotonic()) or b"", reg.bbmd)
+    while reg.state == "registering" and (rem := deadline - time.monotonic()) > 0:
+        sock.settimeout(rem)
+        try:
+            data, (src_ip, src_port) = sock.recvfrom(2048)
+        except (TimeoutError, ConnectionResetError):  # Windows reports an unreachable BBMD as a reset
+            break
+        pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+        if pkt is not None:
+            reg.on_packet(pkt, time.monotonic())
+    if reg.state == "refused":
+        raise ValueError(reg.problem)
+    return reg
+
+
 def discover_with_meta(
     bind_ip: str = "0.0.0.0",
     port: int = DEFAULT_BIP_PORT,
@@ -109,14 +122,10 @@ def discover_with_meta(
     sock, fallback = _open_discovery_udp(bind_ip, port)
     with sock:
         who_is = build_who_is(low, high)
+        reg = None
         if bbmd is not None:
-            sock.sendto(encode_register_foreign_device(60), bbmd)
-            sock.settimeout(0.3)
-            try:
-                sock.recvfrom(1500)
-            except TimeoutError:
-                pass
-            sock.sendto(encode_distribute_broadcast(who_is), bbmd)
+            reg = _register_foreign(sock, bbmd)
+            sock.sendto(encode_distribute_broadcast(who_is), reg.bbmd)
         else:
             sock.sendto(encode_broadcast_npdu(who_is), (broadcast_ip, target_port))
 
@@ -125,12 +134,16 @@ def discover_with_meta(
             rem = deadline - time.monotonic()
             if rem <= 0:
                 break
+            if reg is not None and (renewal := reg.poll(time.monotonic())):
+                sock.sendto(renewal, reg.bbmd)
             sock.settimeout(min(0.25, rem))
             try:
                 data, (src_ip, src_port) = sock.recvfrom(2048)
-            except TimeoutError:
+            except (TimeoutError, ConnectionResetError):
                 continue
             pkt = decode_bvlc(data, src_ip=src_ip, src_port=src_port)
+            if pkt is not None and reg is not None:
+                reg.on_packet(pkt, time.monotonic())
             if pkt is None or not pkt.bvlc_ok or not pkt.npdu:
                 continue
             npdu = bacnet.parse_npdu(pkt.npdu)
@@ -157,6 +170,8 @@ def discover_with_meta(
                 "snet": npdu.snet,
                 "sadr": npdu.sadr.hex() if npdu.sadr else None,
             }
+    if reg is not None and not found and reg.state != "registered":
+        raise TimeoutError(reg.problem or f"BBMD {reg.bbmd[0]}:{reg.bbmd[1]} did not confirm foreign-device registration")
     return sorted(found.values(), key=lambda d: (d["instance"], d["ip"])), fallback
 
 
@@ -266,10 +281,7 @@ def _send_confirmed_on_sock(
         sock, target_ip, target_port, npdu_bytes, invoke_id,
         timeout=timeout, retries=retries, dnet=dnet, dadr=dadr,
     )
-    resp = decode_client_response(apdu, src) or {"ok": False, "error": "unexpected response"}
-    if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK and apdu.service == SVC_READ_PROPERTY_MULTIPLE:
-        resp["objects"] = decode_rpm_ack(apdu)
-    return resp
+    return decode_client_response(apdu, src) or {"ok": False, "error": "unexpected response"}
 
 
 def _send_confirmed(
@@ -389,95 +401,18 @@ def walk_device(
             if device_instance is None:
                 raise TimeoutError(f"could not discover device instance at {target_ip}:{target_port}")
 
-        dev_name = rp(OBJ_DEVICE, device_instance, PROP_OBJECT_NAME).get("value")
-        vendor_name = rp(OBJ_DEVICE, device_instance, PROP_VENDOR_NAME).get("value")
-        model_name = rp(OBJ_DEVICE, device_instance, PROP_MODEL_NAME).get("value")
-
-        dev_inst = device_instance
-        obj_ids, expected, missing = collect_object_list(
-            lambda idx: rp(OBJ_DEVICE, dev_inst, PROP_OBJECT_LIST, idx=idx)
-        )
-        if expected is None:  # no array access: ask for the whole list at once
-            all_res = rp(OBJ_DEVICE, device_instance, PROP_OBJECT_LIST)
-            vals = all_res.get("value")
-            entries = [vals] if isinstance(vals, tuple) else vals
-            if all_res.get("ok") and isinstance(entries, list):
-                obj_ids = [(int(v[0]), int(v[1])) for v in entries if isinstance(v, tuple) and len(v) == 2]
-                expected = len(entries)
-
-        unread = 0
-        filtered = [(ot, inst) for ot, inst in obj_ids if not (ot == OBJ_DEVICE and inst == device_instance)]
-        objects: list[dict] = []
-        chunk_size = 8
-        for start in range(0, len(filtered), chunk_size):
-            chunk = filtered[start : start + chunk_size]
-            specs = [(ot, inst, [PROP_OBJECT_NAME, PROP_PRESENT_VALUE, PROP_UNITS]) for ot, inst in chunk]
-            rpm_ok = False
+        def rpm(specs: list) -> dict:
+            iid = next_iid()
+            npdu = build_read_property_multiple(iid, specs, dnet=dnet, dadr=dadr)
             try:
-                iid = next_iid()
-                npdu = build_read_property_multiple(iid, specs, dnet=dnet, dadr=dadr)
-                rpm = _send_confirmed_on_sock(
+                return _send_confirmed_on_sock(
                     sock, target_ip, target_port, npdu, iid,
-                    timeout=timeout, retries=0, dnet=dnet, dadr=dadr,
+                    timeout=timeout, retries=1, dnet=dnet, dadr=dadr,
                 )
-                if rpm.get("ok") and rpm.get("objects"):
-                    rpm_map: dict[tuple[int, int], dict[int, object]] = {}
-                    for entry in rpm["objects"]:
-                        obj_str = str(entry.get("object", ""))
-                        if "," not in obj_str:
-                            continue
-                        t_str, i_str = obj_str.split(",", 1)
-                        # match back to chunk by type_name and instance
-                        for ot, inst in chunk:
-                            if OBJECT_TYPE_NAMES.get(ot, f"type-{ot}") == t_str and str(inst) == i_str:
-                                rpm_map[(ot, inst)] = {
-                                    int(p["property"]): p["value"]
-                                    for p in entry.get("properties", [])
-                                    if "value" in p
-                                }
-                    if rpm_map:
-                        rpm_ok = True
-                        for ot, inst in chunk:
-                            pm = rpm_map.get((ot, inst), {})
-                            uid = pm.get(PROP_UNITS)
-                            objects.append({
-                                "obj_type": ot,
-                                "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
-                                "instance": inst,
-                                "name": pm.get(PROP_OBJECT_NAME),
-                                "present_value": pm.get(PROP_PRESENT_VALUE),
-                                "units": uid,
-                                "unit_name": bacnet.ENGINEERING_UNITS.get(uid) if isinstance(uid, int) else None,
-                            })
-            except (TimeoutError, OSError, ValueError):
-                rpm_ok = False
+            except (TimeoutError, OSError):
+                return {"ok": False, "error": "timeout"}
 
-            if not rpm_ok:
-                for ot, inst in chunk:
-                    name_r = rp(ot, inst, PROP_OBJECT_NAME)
-                    val_r = rp(ot, inst, PROP_PRESENT_VALUE)
-                    if "timeout" in (name_r.get("error"), val_r.get("error")):
-                        unread += 1
-                    objects.append({
-                        "obj_type": ot,
-                        "type_name": OBJECT_TYPE_NAMES.get(ot, f"object-{ot}"),
-                        "instance": inst,
-                        "name": name_r.get("value") if name_r.get("ok") else None,
-                        "present_value": val_r.get("value") if val_r.get("ok") else None,
-                        "units": None,
-                        "unit_name": None,
-                    })
-
-    return {
-        "ip": target_ip,
-        "port": target_port,
-        "instance": device_instance,
-        "name": dev_name,
-        "vendor_name": vendor_name,
-        "model_name": model_name,
-        "objects": objects,
-        **walk_completeness(expected, missing, unread),
-    }
+        return {"ip": target_ip, "port": target_port, **walk_objects(rp, rpm, device_instance)}
 
 
 def _bvlc_query(bbmd_ip: str, target_port: int, payload: bytes, expected_fn: int, timeout: float = 3.0) -> dict:

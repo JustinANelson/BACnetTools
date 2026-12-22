@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING
 
 from . import bacnet
 from .mstp.frames import (
-    DATA_EXPECTING_REPLY,
-    DATA_NOT_EXPECTING_REPLY,
+    BACNET_DATA_TYPES,
+    EXPECTING_REPLY,
+    IPV6_ENCAPSULATION,
     POLL_FOR_MASTER,
     REPLY_POSTPONED,
     REPLY_TO_POLL_FOR_MASTER,
@@ -369,15 +370,17 @@ def decode(frame: MstpFrame, vendor_names: dict[int, str] | None = None) -> dict
         info = f"{frame.src} postpones reply to {frame.dst}"
     elif t in (TEST_REQUEST, TEST_RESPONSE):
         info = f"{frame.length} test bytes"
-    elif t in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+    elif t in BACNET_DATA_TYPES:
         info = _decode_data(frame, out, vendor_names)
-        if t == DATA_EXPECTING_REPLY:
+        if t in EXPECTING_REPLY:
             info += "  (reply expected)"
+    elif t == IPV6_ENCAPSULATION:
+        info = f"IPv6 over MS/TP, {len(frame.data)} bytes"
     elif t >= 128:
         info = f"proprietary frame, {frame.length} bytes"
     else:
         info = f"reserved frame type, {frame.length} bytes"
-    if frame.header_crc_ok and not frame.data_crc_ok and t in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+    if frame.header_crc_ok and not frame.data_crc_ok and t in BACNET_DATA_TYPES:
         pass  # message already says so
     elif frame.header_crc_ok and not frame.data_crc_ok:
         info += "  [data CRC bad]"

@@ -17,7 +17,7 @@ We aim to acknowledge reports promptly and coordinate a fix before public disclo
 
 | Version | Supported |
 | ------- | --------- |
-| 0.2.x   | Yes       |
+| 0.4.x   | Yes       |
 
 ## Building Automation / HVAC Field Safety Notice
 

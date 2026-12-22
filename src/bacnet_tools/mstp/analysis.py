@@ -19,9 +19,9 @@ from typing import Mapping, Sequence
 
 from .. import bacnet
 from .frames import (
+    BACNET_DATA_TYPES,
     BROADCAST,
-    DATA_EXPECTING_REPLY,
-    DATA_NOT_EXPECTING_REPLY,
+    EXPECTING_REPLY,
     POLL_FOR_MASTER,
     REPLY_POSTPONED,
     REPLY_TO_POLL_FOR_MASTER,
@@ -33,7 +33,7 @@ from .frames import (
 )
 
 NS_MS = 1_000_000
-DATA_TYPES = (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY, TEST_REQUEST, TEST_RESPONSE, REPLY_POSTPONED)
+DATA_TYPES = BACNET_DATA_TYPES | {TEST_REQUEST, TEST_RESPONSE, REPLY_POSTPONED}
 
 
 @dataclass(frozen=True)
@@ -267,11 +267,11 @@ def analyze(frames: Sequence[MstpFrame], cfg: AnalysisConfig | None = None, labe
             n.pfm_replies += 1
             n.is_master = True
         elif ty in DATA_TYPES:
-            if src in turns and ty in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+            if src in turns and ty in BACNET_DATA_TYPES:
                 turns[src]["data"] += 1
-            if ty == DATA_EXPECTING_REPLY and dst != BROADCAST:
+            if ty in EXPECTING_REPLY and dst != BROADCAST:
                 pending_der = {"src": src, "dst": dst, "end": t.end}
-            if ty in (DATA_EXPECTING_REPLY, DATA_NOT_EXPECTING_REPLY):
+            if ty in BACNET_DATA_TYPES:
                 network_messages += _handle_npdu(
                     t, n, open_requests, inventory, broadcast_services, node, cfg
                 )

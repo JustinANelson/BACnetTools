@@ -9,7 +9,7 @@ flowchart TD
     CLI --> BipAnal["bip/analysis.py + report.py + compare.py"]
     CLI --> Web["web.py + static/index.html"]
     CLI --> BipClient["bip/client.py (UDP client)"]
-    MstpAnal --> MstpFrames["mstp/frames.py + crc.py + framer.py"]
+    MstpAnal --> MstpFrames["mstp/frames.py + crc.py + cobs.py + framer.py"]
     MstpAnal --> Bacnet["bacnet.py (shared NPDU/APDU)"]
     BipAnal --> Bvlc["bip/bvlc.py"]
     BipAnal --> Bacnet
@@ -28,7 +28,7 @@ flowchart TD
 - `scripts/` - verification gate (`check.py`) and portable zipapp builder (`build_zipapp.py`)
 
 ## Module Boundary Rules
-1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `mstp/{crc,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
+1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `mstp/{crc,cobs,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,foreign,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
 2. Only `mstp/sim.py` and `bip/sim.py` may import `random`, and they must use `random.Random(cfg.seed)`.
 3. Cross-boundary data uses plain dataclasses (`MstpFrame`, `BipPacket`, `OverrideEntry`) or JSON-compatible dicts.
 4. Rules 1-2 are enforced by `tests/test_integration.py::ArchitectureTests`.
@@ -37,3 +37,8 @@ flowchart TD
 1. **Override ledger**: every write path in the web UI and shell goes through the ledger. `ledger.py` holds the rules (effective priority slot, what counts as a release, which writes of a failed WritePropertyMultiple were applied); `ledger_store.py` persists it to `~/.bacnet_tools/ledger.db`. Unanswered writes are kept as *unconfirmed*. Overrides from earlier sessions are only released by explicit id, and MS/TP entries only on the trunk they were written on.
 2. **Web requests**: `web.py` checks `Host` and `Origin` on every request, and requires the per-run `X-BACnet-Token` on POST and DELETE.
 3. **No silent partial data**: a response must come from the addressed device; segmented replies are returned whole or raise; walks and snapshots carry `complete` and `warnings`; a refused or lapsed COV subscription raises.
+
+## Shared Protocol Rules
+1. **Device walks**: `device.walk_objects` holds the batching and fallback rules; `bip/client.py` and `mstp/live.py` only supply the functions that send one request.
+2. **MS/TP frame types**: test for a data frame with the sets in `mstp/frames.py` (`BACNET_DATA_TYPES`, `EXPECTING_REPLY`), never with types 5 and 6 alone, so extended frames are included. The node picks the extended type itself when an NPDU exceeds 501 octets.
+3. **Foreign-device registration**: `bip/foreign.py` decides when to renew; the owner of the socket sends what `poll` returns.

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .crc import data_crc, header_crc
-from .frames import HEADER_WIRE_BYTES, MAX_DATA_LEN, MstpFrame
+from .crc import header_crc
+from .frames import HEADER_WIRE_BYTES, MstpFrame, decode_data_field, is_cobs_type, length_ok
 
-FRAME_ABORT_NS = 100_000_000  # an unfinished frame older than this is abandoned (Tframe_abort ~95 ms)
+FRAME_ABORT_NS = 100_000_000  # an unfinished frame is abandoned after this much silence (Tframe_abort ~95 ms)
 
 
 @dataclass
@@ -39,7 +39,7 @@ class StreamFramer:
     def flush(self, now_ns: int) -> list[MstpFrame]:
         """Abandon a stalled partial frame; call periodically while the bus is idle."""
         out: list[MstpFrame] = []
-        if self._buf and now_ns - self._ts[0] > FRAME_ABORT_NS:
+        if self._buf and now_ns - self._ts[-1] > FRAME_ABORT_NS:
             self.stats.aborted_frames += 1
             self._consume(1)  # skip the stale preamble byte and rescan
             out = self._drain()
@@ -69,7 +69,7 @@ class StreamFramer:
             hdr = bytes(self._buf[2:7])
             ts = self._ts[0]
             length = (hdr[3] << 8) | hdr[4]
-            if header_crc(hdr) != self._buf[7] or length > MAX_DATA_LEN:
+            if header_crc(hdr) != self._buf[7] or not length_ok(hdr[0], length):
                 self.stats.header_crc_errors += 1
                 out.append(self._frame(ts, hdr, bytes(self._buf[:8]), b"", False, False))
                 self._consume(1)
@@ -79,11 +79,18 @@ class StreamFramer:
                 self._consume(8)
                 continue
             total = HEADER_WIRE_BYTES + length + 2
+            if is_cobs_type(hdr[0]):
+                # 0x55 cannot occur inside an extended frame, so one means the frame was cut short.
+                # Stop there: the next frame probably starts at that octet.
+                cut = self._buf.find(b"\x55", HEADER_WIRE_BYTES, total)
+                if cut >= 0:
+                    self.stats.data_crc_errors += 1
+                    out.append(self._frame(ts, hdr, bytes(self._buf[:cut]), b"", True, False))
+                    self._consume(cut)
+                    continue
             if len(self._buf) < total:
                 return out
-            payload = bytes(self._buf[8 : 8 + length])
-            got = self._buf[8 + length] | (self._buf[9 + length] << 8)
-            ok = data_crc(payload) == got
+            payload, ok = decode_data_field(hdr[0], bytes(self._buf[8:total]))
             if not ok:
                 self.stats.data_crc_errors += 1
             out.append(self._frame(ts, hdr, bytes(self._buf[:total]), payload, True, ok))

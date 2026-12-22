@@ -29,5 +29,7 @@ Corporate and field laptops often restrict local administrator privileges, block
 5. **PowerShell `ExecutionPolicy` is `Restricted`**:
    - Launch via `BACnetTools.bat` (or `cmd.exe`) instead of `.ps1` scripts.
 6. **No Python installed on the target PC**:
-   - Build a self-contained USB-stick folder using Python's official Windows embeddable ZIP:
+   - Download `BACnetTools-Portable-win64.zip` from the [latest release](https://github.com/JustinANelson/BACnetTools/releases/latest), unzip it, and double-click `BACnetTools.bat`. Python is included. For other commands, pass them to it: `BACnetTools.bat doctor`.
+   - Settings and the override ledger are kept in your user folder (`.bacnet_tools`), not in the unzipped folder.
+   - To build it yourself from Python's official Windows embeddable ZIP:
      `python scripts/build_portable.py --embed-python python-3.13-embed-amd64.zip`
