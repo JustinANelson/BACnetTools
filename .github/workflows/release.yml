@@ -9,8 +9,13 @@ permissions:
   id-token: write
 
 jobs:
+  portable:
+    name: Portable
+    uses: ./.github/workflows/portable.yml
+
   release:
     name: Build, Release & Publish
+    needs: portable
     runs-on: ubuntu-latest
 
     steps:
@@ -34,6 +39,12 @@ jobs:
       - name: Build portable zipapp (.pyz)
         run: python scripts/build_zipapp.py
 
+      - name: Fetch portable Windows bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: portable
+          path: portable
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -42,6 +53,7 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/bacnet-tools.pyz
+            portable/BACnetTools-Portable-win64.zip
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

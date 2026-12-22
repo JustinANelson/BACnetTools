@@ -7,6 +7,10 @@ on:
     branches: ["main"]
 
 jobs:
+  portable:
+    name: Portable
+    uses: ./.github/workflows/portable.yml
+
   check:
     name: Check (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}

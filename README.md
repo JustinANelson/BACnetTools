@@ -21,6 +21,10 @@ Pure Python (3.11+), **standard library only**. `pyserial` is optional and neede
 
 ## Installation
 
+**Windows, nothing to install:** download `BACnetTools-Portable-win64.zip` from the [latest release](https://github.com/JustinANelson/BACnetTools/releases/latest), unzip it, and double-click `BACnetTools.bat`. Python is included.
+
+From source:
+
 ```bash
 git clone https://github.com/JustinANelson/BACnetTools.git
 cd BACnetTools

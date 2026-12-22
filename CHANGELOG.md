@@ -5,9 +5,10 @@ All notable changes to BACnetTools will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-22
 
 ### Added
+- **Portable Windows download**: `BACnetTools-Portable-win64.zip` includes Python, so it runs from any folder or USB stick with nothing to install. Unzip it and double-click `BACnetTools.bat`.
 - **MS/TP extended frames** (up to 1497-octet NPDUs) are decoded, analyzed and sent. They used to be counted as header CRC errors, which made healthy newer devices look like wiring faults.
 - Captures made with `tcpdump -i any` on Linux (SLL2) open.
 - `ip monitor`, `ip serve` and the web UI's UDP listener accept a BBMD and stay registered with it, so broadcasts from other subnets keep arriving. Problems show as the session error.
@@ -19,11 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discovery through a BBMD fails with a clear message if the BBMD refuses or does not answer, instead of finding nothing.
 
 ### Fixed
+- The web UI works from `bacnet-tools.pyz`; its pages failed to load.
 - The virtual device answers requests from behind a router, ignores requests addressed to other networks, and aborts a reply that is larger than the client accepts.
 - Long MS/TP frames at low baud rates are no longer abandoned part-way, and the active node no longer transmits over a reply that is still arriving.
 - A walk stops waiting for a device that has gone silent, and reports the rest as unread.
 
-## [0.3.1] - Unreleased
+## [0.3.1] - 2026-12-22
+
+Released as part of 0.4.0.
 
 ### Security
 - The web server refuses requests with an unrecognized `Host` or a foreign `Origin`, and POST/DELETE now need the per-run token from `GET /api/token` in an `X-BACnet-Token` header. **Scripts that call the web API must send this header.**

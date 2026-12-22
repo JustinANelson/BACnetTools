@@ -1,0 +1,55 @@
+name: Portable Windows bundle
+
+# Builds BACnetTools-Portable-win64.zip (Python included) and checks that it runs.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  EMBED_VERSION: "3.13.15"
+  # From the SBOM that python.org publishes beside the download
+  EMBED_SHA256: "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf"
+
+jobs:
+  build:
+    name: Build & run
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download the official embeddable Python
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/python-embed.zip"
+          Invoke-WebRequest "https://www.python.org/ftp/python/$env:EMBED_VERSION/python-$env:EMBED_VERSION-embed-amd64.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:EMBED_SHA256) { throw "checksum mismatch: $hash" }
+
+      - name: Build bundle
+        shell: pwsh
+        run: python scripts/build_portable.py --embed-python "$env:RUNNER_TEMP/python-embed.zip"
+
+      - name: Unpack and run it with its own Python
+        shell: pwsh
+        run: |
+          Expand-Archive dist/BACnetTools-Portable-win64.zip "$env:RUNNER_TEMP/unpacked dir"
+          $dir = "$env:RUNNER_TEMP/unpacked dir/BACnetTools-Portable"
+          & "$dir/BACnetTools.bat" --help
+          if ($LASTEXITCODE) { throw "BACnetTools.bat failed" }
+          python scripts/smoke_portable.py "$dir/python.exe" "$dir/bacnet-tools.pyz"
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: dist/BACnetTools-Portable-win64.zip
+          if-no-files-found: error

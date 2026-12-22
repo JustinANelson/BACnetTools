@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 from bacnet_tools import bacnet
@@ -130,6 +131,30 @@ class PortableZipappTests(unittest.TestCase):
                 capture_output=True, text=True, check=True,
             )
             self.assertIn("bacnet_tools", help_res.stdout)
+            smoke = subprocess.run(
+                [sys.executable, str(root / "scripts" / "smoke_portable.py"), sys.executable, str(out_pyz)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(smoke.returncode, 0, smoke.stdout + smoke.stderr)
+            self.assertIn("/app.js: ok", smoke.stdout)
+
+    def test_embedded_bundle_is_zipped_with_its_launcher(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            embed = Path(tmp) / "embed.zip"
+            with zipfile.ZipFile(embed, "w") as zf:
+                zf.writestr("python.exe", b"stub")
+            subprocess.run(
+                [sys.executable, str(root / "scripts" / "build_portable.py"), "--out", str(Path(tmp) / "b.pyz"),
+                 "--embed-python", str(embed), "--bundle-dir", str(Path(tmp) / "BACnetTools-Portable")],
+                capture_output=True, text=True, check=True,
+            )
+            with zipfile.ZipFile(Path(tmp) / "BACnetTools-Portable-win64.zip") as zf:
+                self.assertLessEqual({f"BACnetTools-Portable/{n}" for n in ("python.exe", "bacnet-tools.pyz", "BACnetTools.bat")},
+                                     set(zf.namelist()))
+                launcher = zf.read("BACnetTools-Portable/BACnetTools.bat")
+            self.assertNotIn(b"\r\r\n", launcher)
+            self.assertIn(b"ui --open\r\n", launcher)
 
 
 if __name__ == "__main__":

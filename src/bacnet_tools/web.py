@@ -19,7 +19,7 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from importlib import resources
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 from . import bacnet
@@ -63,7 +63,7 @@ from .siemens.p2 import analyze_p2_packets
 from .snapshot import diff_snapshots, snapshot_warnings
 from .topology import build_topology, render_topology_mermaid, render_topology_svg
 
-STATIC = Path(__file__).resolve().parent / "static"
+STATIC = resources.files(__package__) / "static"  # also works from inside a .pyz
 MAX_LIMIT = 5000
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 
