@@ -20,7 +20,7 @@ flowchart TD
 ```
 
 ## Directory Layout
-- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `ledger_store`, `checklist_runner`, `shell`, `doctor`)
+- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `ledger_store`, `job_store`, `job_api`, `checklist_runner`, `shell`, `doctor`)
 - `src/bacnet_tools/mstp/` - BACnet MS/TP protocol, analysis, simulator, and serial adapters
 - `src/bacnet_tools/bip/` - BACnet/IP BVLC protocol, analysis, simulator, UDP client, and live adapters
 - `src/bacnet_tools/siemens/` - Siemens APOGEE P1 (FLN) & P2 (BLN/ALN) protocol modules and adapters
@@ -28,7 +28,7 @@ flowchart TD
 - `scripts/` - verification gate (`check.py`) and portable zipapp builder (`build_zipapp.py`)
 
 ## Module Boundary Rules
-1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `mstp/{crc,cobs,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,foreign,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
+1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`, `mstp/{crc,cobs,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,foreign,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
 2. Only `mstp/sim.py` and `bip/sim.py` may import `random`, and they must use `random.Random(cfg.seed)`.
 3. Cross-boundary data uses plain dataclasses (`MstpFrame`, `BipPacket`, `OverrideEntry`) or JSON-compatible dicts.
 4. Rules 1-2 are enforced by `tests/test_integration.py::ArchitectureTests`.
@@ -37,6 +37,9 @@ flowchart TD
 1. **Override ledger**: every write path in the web UI and shell goes through the ledger. `ledger.py` holds the rules (effective priority slot, what counts as a release, which writes of a failed WritePropertyMultiple were applied); `ledger_store.py` persists it to `~/.bacnet_tools/ledger.db`. Unanswered writes are kept as *unconfirmed*. Overrides from earlier sessions are only released by explicit id, and MS/TP entries only on the trunk they were written on.
 2. **Web requests**: `web.py` checks `Host` and `Origin` on every request, and requires the per-run `X-BACnet-Token` on POST and DELETE.
 3. **No silent partial data**: a response must come from the addressed device; segmented replies are returned whole or raise; walks and snapshots carry `complete` and `warnings`; a refused or lapsed COV subscription raises.
+
+4. **Point checkout**: `job_api.py` checks that the expected device instance answers before every command or release, refuses points without a priority array, asks before replacing someone else's priority 8 override, and writes through the ledger. A point cannot pass while its override is active.
+5. **Job files**: `job_store.py` keeps one SQLite file per building in `~/.bacnet_tools/jobs`. Results are only added, and removed points keep theirs. `pointlist.py` decides how a revised list matches existing points and what needs a retest; a revision applies only to the list that was previewed.
 
 ## Shared Protocol Rules
 1. **Device walks**: `device.walk_objects` holds the batching and fallback rules; `bip/client.py` and `mstp/live.py` only supply the functions that send one request.

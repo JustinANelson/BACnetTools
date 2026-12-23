@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  const s = localStorage.getItem("color-scheme");
+  if (s === "light" || s === "dark") document.querySelector('meta[name="color-scheme"]').content = s;
+} catch {}
+</script>
+<title>Point Checkout - BACnetTools</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body class="job-page">
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">BT</span>
+    <div>
+      <h1 id="job-title">Point Checkout</h1>
+      <div class="brand-sub" id="job-sub">Choose or start a job</div>
+    </div>
+  </div>
+  <nav class="job-tabs" id="tabs" aria-label="Job" hidden>
+    <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
+    <button type="button" class="nav-btn" data-tab="list">Points list</button>
+    <button type="button" class="nav-btn" data-tab="controllers">Controllers</button>
+  </nav>
+  <div class="top-actions">
+    <label class="row-gap">Initials <input type="text" id="initials" maxlength="8" size="5" autocomplete="off"></label>
+    <button type="button" id="change-job" hidden>Change job</button>
+    <a class="btn" href="/">Workbench</a>
+  </div>
+</header>
+
+<div id="override-bar" class="override-bar" role="status" hidden>
+  <span id="override-text"></span>
+  <button type="button" id="release-all" class="btn-danger">Release all</button>
+</div>
+
+<main class="job-main">
+  <section id="tab-jobs" class="job-start">
+    <div class="card pad">
+      <h2>Open a job</h2>
+      <div id="job-list" class="tree-list"></div>
+    </div>
+    <form class="card pad" id="new-job">
+      <h2>Start a job</h2>
+      <label class="stack">Building or project name <input type="text" id="new-job-name" required maxlength="80"></label>
+      <button class="btn-primary big">Start job</button>
+    </form>
+  </section>
+
+  <section id="tab-checkout" class="checkout" hidden>
+    <aside class="card">
+      <div class="card-head"><h2>Controllers</h2></div>
+      <div class="scroll" id="ctrl-list"></div>
+      <div class="pad row-gap">
+        <a class="btn" id="dl-results">Results CSV</a>
+        <a class="btn" id="dl-history">Full history</a>
+      </div>
+    </aside>
+    <div class="card">
+      <div class="card-head row-between">
+        <h2 id="points-head">Points</h2>
+        <label>Show <select id="status-filter">
+          <option value="">all</option>
+          <option value="todo">still to do</option>
+          <option value="fail">failed</option>
+        </select></label>
+      </div>
+      <div class="scroll" id="point-list"></div>
+    </div>
+    <div class="card pad" id="point-card"><p class="muted">Choose a point to check.</p></div>
+  </section>
+
+  <section id="tab-list" hidden>
+    <div class="card pad">
+      <div class="row-between">
+        <h2>Points list <span class="muted" id="list-rev"></span></h2>
+        <div class="row-gap">
+          <a class="btn" id="dl-points">Export for Excel</a>
+          <a class="btn" href="/api/job/template.csv">Blank template</a>
+          <button type="button" id="add-point">Add a point</button>
+          <button type="button" id="copy-ctrl">Copy a controller</button>
+        </div>
+      </div>
+      <p class="muted">To revise the list, export it, edit it in Excel, then import it again. You see every change before it is applied, and results stay with their points.</p>
+      <details id="import-box">
+        <summary>Import a new or revised list</summary>
+        <div class="stack-gap">
+          <label class="stack">Paste cells from Excel, including the title row <textarea id="import-text" rows="5" spellcheck="false"></textarea></label>
+          <div class="row-gap">
+            <label>or choose a CSV file <input type="file" id="import-file" accept=".csv,.txt,.tsv"></label>
+            <button type="button" id="import-preview" class="btn-primary">Preview changes</button>
+          </div>
+          <div id="preview" class="stack-gap"></div>
+        </div>
+      </details>
+    </div>
+    <div class="card">
+      <div class="card-head"><input type="text" id="list-search" placeholder="Search points" aria-label="Search points"></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Controller</th><th>Point</th><th>Address</th><th>Units</th><th>Range</th><th>Tol.</th><th>Description</th><th>Status</th><th></th></tr></thead>
+        <tbody id="list-rows"></tbody>
+      </table></div>
+    </div>
+    <details class="card pad"><summary>Revision history</summary><div id="revisions" class="stack-gap"></div></details>
+  </section>
+
+  <section id="tab-controllers" hidden>
+    <div class="card pad">
+      <h2>Find controllers on the network</h2>
+      <p class="muted">Controllers are linked by device instance. Link any others by hand.</p>
+      <form class="row-gap" id="find-form">
+        <button class="btn-primary" id="find-btn">Search network</button>
+        <details class="adv-box"><summary>Network settings</summary>
+          <div class="form-grid">
+            <label>This computer's IP <input type="text" id="find-bind" placeholder="0.0.0.0"></label>
+            <label>Broadcast address <input type="text" id="find-broadcast" placeholder="255.255.255.255"></label>
+            <label>BBMD (IP or IP:port) <input type="text" id="find-bbmd"></label>
+            <label>UDP port <input type="number" id="find-port" placeholder="47808"></label>
+          </div>
+        </details>
+        <span id="find-status" class="muted" role="status"></span>
+      </form>
+    </div>
+    <div class="card"><div class="scroll"><table>
+      <thead><tr><th>Controller</th><th>Device instance</th><th>Network address</th><th></th></tr></thead>
+      <tbody id="ctrl-rows"></tbody>
+    </table></div></div>
+    <div class="card pad" id="compare" hidden></div>
+  </section>
+</main>
+
+<dialog id="dlg"><form method="dialog" id="dlg-form" class="dlg-form"></form></dialog>
+<div id="toast" class="toast" role="alert" hidden></div>
+<script src="/job.js"></script>
+</body>
+</html>

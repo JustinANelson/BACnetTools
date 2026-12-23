@@ -29,6 +29,7 @@ def main() -> int:
         print("\n== lint: skipped (pip install ruff to enable)")
     if shutil.which("node"):
         results.append(step("js-syntax", ["node", "--check", "src/bacnet_tools/static/app.js"]))
+        results.append(step("js-syntax (job)", ["node", "--check", "src/bacnet_tools/static/job.js"]))
     else:
         print("\n== js-syntax: skipped (node not installed)")
     results.append(step("tests", [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests", "-t", "."]))
