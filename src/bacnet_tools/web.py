@@ -356,9 +356,15 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "job.html").read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/job.js":
                 self._send(200, (STATIC / "job.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/closeout.js":
+                self._send(200, (STATIC / "closeout.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/startup.js":
+                self._send(200, (STATIC / "startup.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path.startswith("/api/job"):
                 try:
                     payload, filename = jobs.get(url.path, q)
+                except KeyError as exc:
+                    self._json({"error": f"missing {exc}"}, 400)
                 except LookupError:
                     self._json({"error": "not found"}, 404)
                 except (ValueError, OSError) as exc:
@@ -366,6 +372,9 @@ def make_handler(session_or_mgr):
                 else:
                     if filename is None:
                         self._json(payload)
+                    elif filename.endswith(".html"):  # opens in a tab, and keeps its name when saved
+                        self._send(200, payload.encode("utf-8"), "text/html; charset=utf-8",
+                                   {"Content-Disposition": f'inline; filename="{filename}"'})
                     else:
                         self._send(200, payload.encode("utf-8"), CSV_TYPE,
                                    {"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -999,7 +1008,7 @@ class WorkbenchServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         if self.workbench_mgr is not None:
-            self.workbench_mgr.jobs.close()  # releases whatever a running test has commanded
+            self.workbench_mgr.jobs.shutdown()  # releases whatever a running test has commanded
         super().server_close()
 
 

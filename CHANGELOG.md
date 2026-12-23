@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every point a test commands is released when it ends, fails, is stopped, or the program closes normally. A test does not start if a point it commands is already overridden at priority 8.
 - Test results are kept in the job file with every step, and show **Retest** after the steps, addresses or units change. CSV exports for current results and full history.
 
+- **Startup checklists** in Point Checkout: track each unit from installation to handoff, including work done in the manufacturer's tool. Mark one unit or many at once, limit a checklist to an equipment type, include equipment with no points, and copy checklists between jobs. A problem raises an issue.
+- **EDE import**: the points list import reads EDE files exported from vendor tools, and translates object types and units.
+- **Points lists from live controllers**: controllers found on the network but missing from the list can be added with their points.
+- **Controller inventory**: model, firmware, application version and status for every controller, with notes on ones that are silent or have a different version from the rest.
+- **Roadmap** toward the features of popular OEM and commissioning tools: `docs/ROADMAP.md`.
+- **Issues** in Point Checkout: a failed point or test raises an issue, and passing it closes the issue. You can also add your own, assign them, mark them ready to recheck, and export them. Failures already in older job files are brought in.
+- **Snapshots**: record every point on the controllers you choose, then compare two snapshots. Changed settings, setpoints and overrides are listed apart from normal movement of inputs and outputs.
+- **Trends**: record up to 12 points on a schedule for up to 7 days, with a chart for each point and CSV export.
+- **Commissioning report**: one page to print, save as PDF or email, with what is outstanding, issues, checkout results, functional tests, the before and after comparison, trends and signature lines. Recorded sign-offs note what state the job was in and whether it has changed since.
+
 ### Fixed
 - **Page layout**: cards on Discover & Points, Capture Analyzer and Tools were squashed into small scrolling strips, and some (Siemens tools, capture compare) could hardly be seen.
 - Phones and tablets get a proper layout, with the session buttons still available.

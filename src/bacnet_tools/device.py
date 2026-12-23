@@ -48,8 +48,10 @@ OBJECT_TYPE_BY_NAME.update({
 PROP_ACTIVE_TEXT = 4
 PROP_ALL = 8
 PROP_APDU_TIMEOUT = 11
+PROP_APPLICATION_SOFTWARE_VERSION = 12
 PROP_DESCRIPTION = 28
 PROP_EVENT_STATE = 36
+PROP_FIRMWARE_REVISION = 44
 PROP_INACTIVE_TEXT = 46
 PROP_MAX_APDU_LENGTH_ACCEPTED = 62
 PROP_MODEL_NAME = 70
@@ -404,6 +406,8 @@ class VirtualDevice:
     vendor_name: str = "BACnetTools"
     model_name: str = "bacnet-tools Virtual Device"
     max_apdu: int = 480
+    firmware: str = "1.0"
+    application: str = "1.0"
     points: dict[tuple[int, int], BacnetPoint] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -459,6 +463,10 @@ class VirtualDevice:
             return encode_app_unsigned(self.vendor_id), None
         if prop_id == PROP_MODEL_NAME:
             return encode_app_string(self.model_name), None
+        if prop_id == PROP_FIRMWARE_REVISION:
+            return encode_app_string(self.firmware), None
+        if prop_id == PROP_APPLICATION_SOFTWARE_VERSION:
+            return encode_app_string(self.application), None
         if prop_id == PROP_PROTOCOL_VERSION:
             return encode_app_unsigned(1), None
         if prop_id == PROP_PROTOCOL_REVISION:

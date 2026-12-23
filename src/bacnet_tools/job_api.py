@@ -6,10 +6,41 @@ through the workbench's override ledger, so Release All covers them too.
 
 from __future__ import annotations
 
+import contextlib
+import datetime
+
 from .bip.bvlc import DEFAULT_BIP_PORT
-from .bip.client import discover_with_meta, inspect_object, read_property, walk_device, write_property
+from .bip.client import (
+    discover_with_meta,
+    inspect_object,
+    read_property,
+    snapshot_controller,
+    walk_device,
+    write_property,
+)
 from .bip.foreign import parse_bbmd
-from .device import OBJ_DEVICE, PROP_OBJECT_IDENTIFIER, PROP_PRESENT_VALUE
+from .cxreport import (
+    DETAILS,
+    SECTIONS,
+    clean_details,
+    clean_signoff,
+    fingerprint,
+    render_job_report,
+    signoff_text,
+    summary,
+)
+from .device import (
+    OBJ_DEVICE,
+    PROP_APPLICATION_SOFTWARE_VERSION,
+    PROP_DESCRIPTION,
+    PROP_FIRMWARE_REVISION,
+    PROP_MODEL_NAME,
+    PROP_OBJECT_IDENTIFIER,
+    PROP_PRESENT_VALUE,
+    PROP_SYSTEM_STATUS,
+    PROP_VENDOR_NAME,
+)
+from .ede import ede_to_rows
 from .functest import (
     ACTIONS,
     CHECKS,
@@ -23,6 +54,7 @@ from .functest import (
     tests_csv,
 )
 from .functest_runner import TestRunner
+from .issues import STATUSES, issues_csv
 from .job_store import Job, JobError, create_job, list_jobs
 from .ledger import slot_key
 from .pointlist import (
@@ -47,6 +79,23 @@ from .pointlist import (
     template_csv,
     validate_edit,
 )
+from .recorder import SnapshotTaker, TrendRecorder
+from .snapshot import compare_job_snapshots
+from .startup import OUTCOMES as MARKS
+from .startup import (
+    SYSTEM_STATUS,
+    applies,
+    cells,
+    device_notes,
+    devices_csv,
+    equipment_rows,
+    latest_marks,
+    parse_equipment,
+    points_from_device,
+    starter_checklists,
+    startup_csv,
+)
+from .trend import clean_trend, clean_value, trend_csv, trend_html
 
 PRIORITY = 8
 WILDCARD_INSTANCE = 4194303
@@ -68,11 +117,21 @@ class JobApi:
     def __init__(self, mgr) -> None:
         self.mgr = mgr
         self.runner = TestRunner(self)
+        self.snapshots = SnapshotTaker(self)
+        self.trends = TrendRecorder(self)
 
     def close(self) -> None:
         """Stop a running test and wait while it releases its points."""
         if self.runner.running():
             self.runner.stop(wait=30)
+
+    def shutdown(self) -> None:
+        """The server is closing: give control back first, then finish the recordings."""
+        self.close()
+        for worker in (self.snapshots, self.trends):
+            worker.stop()
+        for worker in (self.snapshots, self.trends):
+            worker.stop(wait=5)
 
     # --- GET ---
 
@@ -84,10 +143,24 @@ class JobApi:
             return template_csv(), "points-template.csv"
         if path == "/api/job/test/status":
             return self.runner.status(), None
+        if path == "/api/job/recording":
+            return {"snapshot": self.snapshots.status(), "trend": self.trends.status()}, None
         job = Job(q.get("job", [""])[0])
         if path == "/api/job":
             return self.state(job), None
+        if path == "/api/job/snapshot/compare":
+            return self._compare_snapshots(job, int(q["before"][0]), int(q["after"][0])), None
+        if path in ("/api/job/trend", "/api/job/trend.csv"):
+            head, samples = job.trend(int(q["trend"][0]))
+            if path.endswith(".csv"):
+                return trend_csv(head, samples), f"{job.path.stem}-trend-{head['id']}.csv"
+            every_nth = len(samples) // 1000 + 1  # the charts use every reading; these are for reading values off them
+            return {"trend": head, "count": len(samples), "html": trend_html(head, samples), "samples": samples[::every_nth]}, None
         state = job.load()
+        if path == "/api/job/report.html":
+            return self._report(job, state), f"{job.path.stem}-report.html"
+        if path == "/api/job/issues.csv":
+            return issues_csv(state["issues"]), f"{job.path.stem}-issues.csv"
         if path == "/api/job/test/run":
             run = next((r for r in state["runs"] if str(r["id"]) == q.get("run", [""])[0]), None)
             if run is None:
@@ -95,6 +168,10 @@ class JobApi:
             return {"run": run}, None
         points = self._with_status(state)
         slug = job.path.stem
+        if path == "/api/job/startup.csv":
+            return startup_csv(self._startup(state, points)[1]), f"{slug}-startup.csv"
+        if path == "/api/job/devices.csv":
+            return devices_csv(self._startup(state, points)[0]), f"{slug}-controllers.csv"
         if path == "/api/job/points.csv":
             return points_csv(points), f"{slug}-points.csv"
         if path == "/api/job/results.csv":
@@ -136,6 +213,13 @@ class JobApi:
         return out
 
     @staticmethod
+    def _startup(state: dict, points: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Every unit on the job, and every checklist item that applies to one."""
+        meta = state["meta"]
+        units = equipment_rows(list(controller_instances(points)), meta.get("equipment", {}), state["marks"], meta.get("devices", {}))
+        return units, cells([c for c in state["checklists"] if c["active"]], units, latest_marks(state["marks"]))
+
+    @staticmethod
     def _with_status(state: dict) -> list[dict]:
         last = {r["point_id"]: r for r in state["results"]}
         return [
@@ -150,12 +234,23 @@ class JobApi:
         for name, ids in controller_instances(points).items():
             bound = self._current_binding(state["meta"], name, ids)
             controllers.append({"name": name, "device_instance": ids[0] if ids else None, "binding": bound})
+        tests = self._tests(state, points)
+        units, startup = self._startup(state, points)
+        checklists = [c for c in state["checklists"] if c["active"]]
+        current = fingerprint(points, tests, state["issues"], startup)
         return {
             "job": job.path.stem, "name": state["meta"]["name"], "path": str(job.path),
             "revision": state["meta"]["revision"], "points": points, "controllers": controllers,
             "progress": progress(points), "command_types": sorted(COMMAND_TYPES),
             "revisions": [{**r, "changes": r["changes"][:200]} for r in state["revisions"][:20]],
-            "tests": self._tests(state, points), "test_starters": starter_tests(),
+            "issues": state["issues"], "issue_statuses": STATUSES, "snapshots": state["snapshots"], "trends": state["trends"],
+            "report": clean_details(state["meta"].get("report") or {}), "report_details": DETAILS, "report_sections": SECTIONS,
+            "summary": self._summary(state, points, tests),
+            "signoffs": [{**s, "current": s["fingerprint"] == current} for s in state["signoffs"] if not s["withdrawn"]],
+            "checklists": checklists, "checklist_starters": starter_checklists(), "mark_words": MARKS,
+            "units": [{**u, "checklists": [c["id"] for c in checklists if applies(c, u)]} for u in units],
+            "marks": latest_marks(state["marks"]), "device_notes": device_notes(units),
+            "tests": tests, "test_starters": starter_tests(),
             "test_actions": ACTIONS, "test_checks": {k: {"title": title, "values": n} for k, (title, n) in CHECKS.items()},
         }
 
@@ -178,6 +273,14 @@ class JobApi:
             "/api/job/controllers/find": self._find,
             "/api/job/controllers/bind": self._bind,
             "/api/job/controllers/compare": self._compare,
+            "/api/job/controllers/add": self._controller_add,
+            "/api/job/controllers/check": self._controller_check,
+            "/api/job/startup/checklist/save": self._checklist_save,
+            "/api/job/startup/checklist/remove": self._checklist_remove,
+            "/api/job/startup/checklist/copy": self._checklist_copy,
+            "/api/job/startup/equipment": self._equipment_save,
+            "/api/job/startup/equipment/remove": self._equipment_remove,
+            "/api/job/startup/mark": self._mark,
             "/api/job/point/read": self._read,
             "/api/job/point/command": self._command,
             "/api/job/point/release": self._release,
@@ -188,6 +291,15 @@ class JobApi:
             "/api/job/test/start": self._test_start,
             "/api/job/test/stop": self._test_stop,
             "/api/job/test/answer": self._test_answer,
+            "/api/job/issue/save": self._issue_save,
+            "/api/job/snapshot/start": self._snapshot_start,
+            "/api/job/snapshot/stop": self._snapshot_stop,
+            "/api/job/trend/start": self._trend_start,
+            "/api/job/trend/stop": self._trend_stop,
+            "/api/job/recording/remove": self._recording_remove,
+            "/api/job/report/save": self._report_save,
+            "/api/job/signoff": self._signoff,
+            "/api/job/signoff/withdraw": self._signoff_withdraw,
         }.get(path)
         if handler is None:
             raise LookupError(path)
@@ -203,16 +315,24 @@ class JobApi:
     # Points list
 
     @staticmethod
-    def _import_plan(job: Job, body: dict):
+    def _list_rows(job: Job, body: dict) -> tuple[list[list[str]], list[str]]:
+        """The rows of a pasted list. An EDE file from a vendor tool is turned into one, with notes on what was left out."""
         rows = parse_table(str(body.get("text") or ""))
-        remembered = job.info()["columns"]
-        cols = guess_columns(rows, remembered)
+        ede = ede_to_rows(rows, controller_instances([p for p in job.load()["points"] if p.get("active", True)]))
+        return ede or (rows, [])
+
+    @staticmethod
+    def _import_plan(job: Job, body: dict):
+        rows, notes = JobApi._list_rows(job, body)
+        cols = guess_columns(rows, {} if notes else job.info()["columns"])
         if body.get("header_row") is not None:
             cols["header_row"] = int(body["header_row"])
             cols["headers"] = rows[cols["header_row"]] if 0 <= cols["header_row"] < len(rows) else []
         if body.get("mapping") is not None:
             cols["mapping"] = {f: int(c) for f, c in body["mapping"].items() if f in COLUMNS and c not in (None, "")}
         parsed = read_points(rows, cols["header_row"], cols["mapping"], str(body.get("controller") or ""))
+        parsed["warnings"][:0] = notes
+        cols["ede"] = bool(notes)
 
         def make_plan(existing, tested):
             return plan_revision(
@@ -225,7 +345,7 @@ class JobApi:
 
     def _preview(self, body: dict) -> dict:
         job = Job(body["job"])
-        rows = parse_table(str(body.get("text") or ""))
+        rows, _notes = self._list_rows(job, body)
         if not any(any(r) for r in rows):
             raise ValueError("the list is empty")
         fields = [{"field": f, "title": title} for f, (title, _others) in COLUMNS.items() if f != "id"]
@@ -248,7 +368,7 @@ class JobApi:
             raise ValueError("fix the rows with errors first, so their points are not removed by mistake")
         if not parsed["points"]:
             raise ValueError("no points found in the list")
-        columns = {f: cols["headers"][c] for f, c in cols["mapping"].items() if c < len(cols["headers"]) and cols["headers"][c]}
+        columns = None if cols["ede"] else {f: cols["headers"][c] for f, c in cols["mapping"].items() if c < len(cols["headers"]) and cols["headers"][c]}
         plan = job.revise(make_plan, str(body.get("label") or "Imported list"), base_revision=int(body["revision"]), columns=columns)
         return {"counts": plan["counts"], "revision": plan["revision"]}
 
@@ -378,6 +498,122 @@ class JobApi:
         where = self._where(job, name)
         walked = walk_device(where["ip"], device_instance=where["device_instance"], **self._link(where))
         return {"controller": name, **compare_with_device(points, walked)}
+
+    def _controller_add(self, body: dict) -> dict:
+        """Add a controller found on the network, with a points list read from the controller itself."""
+        job, instance = Job(body["job"]), int(body["instance"])
+        binding = self._binding({**body, "port": body.get("port") or DEFAULT_BIP_PORT})
+
+        def check_new(points: list[dict]) -> None:
+            for name, ids in controller_instances(points).items():
+                if instance in ids:
+                    raise JobError(f"device {instance} is already in the list as {name}")
+
+        check_new([p for p in job.load()["points"] if p.get("active", True)])
+        walked = walk_device(binding["ip"], device_instance=instance, **self._link(binding))
+        name = " ".join(str(walked["name"] or "").split()) or f"Device {instance}"
+        points = points_from_device(name, instance, walked["objects"], io_only=bool(body.get("io_only")))
+        if not points:
+            raise ValueError(f"no points could be read from {name}")
+        if not walked["complete"] and not body.get("confirm"):
+            raise NeedsConfirm(f"{name} was only partly read: {'; '.join(walked['warnings'])}. Add the {len(points)} points that were read?")
+
+        def make_plan(existing, tested):
+            current = [p for p in existing if p.get("active", True)]
+            check_new(current)
+            same = {n.casefold(): ids for n, ids in controller_instances(current).items()}.get(name.casefold())
+            if same == []:
+                raise JobError(f"{name} is already in the list without a device instance. Link it by hand instead")
+            new = f"{name} ({instance})" if same else name
+            return plan_revision(existing, [{**p, "controller": new} for p in points], tested)
+
+        plan = job.revise(make_plan, f"Read {name} from the network")
+        added = next(p["controller"] for p in plan["points"] if p.get("active", True) and p["device_instance"] == instance)
+        job.set_controller(added, binding)
+        return {"controller": added, "points": len(points)}
+
+    def _controller_check(self, body: dict) -> dict:
+        """Read what a controller says about itself, and note whether it answers at all."""
+        job, name = Job(body["job"]), str(body["controller"])
+        where = self._where(job, name)
+        device: dict = {"instance": where["device_instance"], "online": False}
+        with contextlib.suppress(ValueError, OSError):
+            self._verify_identity({"controller": name}, where)
+            device["online"] = True
+        if device["online"]:
+            for field, prop in (("vendor", PROP_VENDOR_NAME), ("model", PROP_MODEL_NAME), ("firmware", PROP_FIRMWARE_REVISION),
+                                ("application", PROP_APPLICATION_SOFTWARE_VERSION), ("description", PROP_DESCRIPTION),
+                                ("status", PROP_SYSTEM_STATUS)):
+                res = read_property(where["ip"], OBJ_DEVICE, where["device_instance"], prop, **self._link(where))
+                value = res.get("value") if res.get("ok") else None
+                if field == "status" and isinstance(value, int):
+                    value = SYSTEM_STATUS[value] if value < len(SYSTEM_STATUS) else f"status {value}"
+                device[field] = " ".join(str("" if value is None else value).split())[:200]
+        return {"device": job.set_device(name, device)}
+
+    # Startup
+
+    @staticmethod
+    def _checklist_save(body: dict) -> dict:
+        checklist_id = body.get("id")
+        return {"id": Job(body["job"]).save_checklist(dict(body["checklist"]), int(checklist_id) if checklist_id is not None else None)}
+
+    @staticmethod
+    def _checklist_remove(body: dict) -> dict:
+        Job(body["job"]).remove_checklist(int(body["id"]))
+        return {}
+
+    @staticmethod
+    def _checklist_copy(body: dict) -> dict:
+        """Copy checklists from another job. One whose name is already used here is left alone."""
+        job, source = Job(body["job"]), Job(body["source"])
+        have = {c["name"].casefold() for c in job.load()["checklists"] if c["active"]}
+        copied, skipped = [], []
+        for c in source.load()["checklists"]:
+            if c["active"] and c["name"].casefold() in have:
+                skipped.append(c["name"])
+            elif c["active"]:
+                job.save_checklist(c)
+                copied.append(c["name"])
+        return {"copied": copied, "skipped": skipped}
+
+    @staticmethod
+    def _equipment_save(body: dict) -> dict:
+        """Add pasted equipment, or change one unit when `unit` is given."""
+        job, unit = Job(body["job"]), body.get("unit")
+        if unit is None:
+            units = parse_equipment(str(body.get("text") or ""))
+        else:
+            units = [{"name": str(unit["name"]), **{f: " ".join(str(unit.get(f) or "").split())[:100] for f in ("type", "location")}}]
+        job.save_equipment(units, keep_blank=unit is None)
+        return {"count": len(units)}
+
+    def _equipment_remove(self, body: dict) -> dict:
+        job, name = Job(body["job"]), str(body["name"])
+        unit = next((u for u in self.state(job)["units"] if u["name"] == name), None)
+        if unit is None:
+            raise JobError(f"{name} is no longer in the job")
+        if unit["listed"]:
+            raise ValueError(f"{name} is in the points list, so remove its points there instead")
+        job.remove_equipment(name)
+        return {}
+
+    def _mark(self, body: dict) -> dict:
+        job, outcome, initials = Job(body["job"]), str(body.get("outcome")), self._initials(body)
+        note = str(body.get("note") or "").strip()[:1000]
+        if outcome not in MARKS:
+            raise ValueError("choose done, problem or not applicable")
+        if outcome == "fail" and not note:
+            raise ValueError("add a note saying what the problem is")
+        checklist, units = int(body["checklist"]), list(dict.fromkeys(str(n) for n in body["units"]))
+        fits = {u["name"] for u in self.state(job)["units"] if checklist in u["checklists"]}
+        wrong = next((n for n in units if n not in fits), None)
+        if wrong is not None:
+            raise JobError(f"that checklist does not apply to {wrong}")
+        if not units:
+            raise ValueError("choose at least one piece of equipment")
+        job.add_marks(checklist, int(body["item"]), units, outcome=outcome, note=note, initials=initials)
+        return {"count": len(units)}
 
     # Checkout
 
@@ -560,6 +796,8 @@ class JobApi:
         initials = " ".join(str(body.get("initials") or "").split())
         if not initials:
             raise ValueError("enter your initials")
+        if self.snapshots.running():
+            raise ValueError("wait for the snapshot to finish, or it would record what this test commands")
         job = Job(body["job"])
         state = self.state(job)
         test = next((t for t in state["tests"] if t["id"] == int(body["test"])), None)
@@ -594,3 +832,144 @@ class JobApi:
     def _test_answer(self, body: dict) -> dict:
         self.runner.answer(int(body["ask"]), bool(body["ok"]), " ".join(str(body.get("note") or "").split())[:500])
         return {}
+
+    # Issues
+
+    @staticmethod
+    def _issue_save(body: dict) -> dict:
+        issue_id = body.get("id")
+        return {"id": Job(body["job"]).save_issue(
+            dict(body["issue"]), str(body.get("initials") or ""), int(issue_id) if issue_id is not None else None)}
+
+    # Snapshots and trends
+
+    def snapshot(self, controller: str, where: dict) -> dict:
+        """Every point on one controller, with values as plain JSON."""
+        self._verify_identity({"controller": controller}, where)
+        link = self._link(where)
+        snap = snapshot_controller(where["ip"], device_instance=where["device_instance"], **link)
+
+        def plain(v):
+            return v if v is None or isinstance(v, (bool, str)) else clean_value(v) if isinstance(v, (int, float)) else str(v)
+
+        return {
+            "points": [{k: plain(v) for k, v in p.items()} for p in snap["points"]],
+            "complete": snap["complete"], "warnings": [str(w) for w in snap["warnings"]],
+        }
+
+    def read_value(self, point: dict, where: dict) -> float | int | None:
+        res = read_property(
+            where["ip"], TYPE_CODES[point["obj_type"]], point["instance"], PROP_PRESENT_VALUE, timeout=2.0, **self._link(where))
+        return clean_value(res.get("value")) if res.get("ok") else None
+
+    @staticmethod
+    def _initials(body: dict) -> str:
+        initials = " ".join(str(body.get("initials") or "").split())[:8]
+        if not initials:
+            raise ValueError("enter your initials")
+        return initials
+
+    def _snapshot_start(self, body: dict) -> dict:
+        initials, job = self._initials(body), Job(body["job"])
+        label = " ".join(str(body.get("label") or "").split())[:80]
+        if not label:
+            raise ValueError("name the snapshot, such as Before changes")
+        if self.runner.running():
+            raise ValueError("wait for the functional test to finish, or the snapshot would record what it commands")
+        wanted = {str(c) for c in body["controllers"]}
+        targets = [{"controller": c["name"], "where": c["binding"]} for c in self.state(job)["controllers"] if c["name"] in wanted]
+        missing = next((t["controller"] for t in targets if t["where"] is None), None)
+        if missing:
+            raise ValueError(f"{missing} has not been found on the network yet")
+        if not targets:
+            raise ValueError("choose at least one controller")
+        return {"id": self.snapshots.start(job, targets, label, initials)}
+
+    def _snapshot_stop(self, _body: dict) -> dict:
+        self.snapshots.stop(wait=0.5)
+        return {}
+
+    @staticmethod
+    def _compare_snapshots(job: Job, before: int, after: int) -> dict:
+        heads = {s["id"]: s for s in job.load()["snapshots"]}
+        if before == after:
+            raise ValueError("choose two different snapshots")
+        return {
+            "controllers": compare_job_snapshots(job.snapshot_data(before), job.snapshot_data(after)),
+            "before": heads[before], "after": heads[after],
+        }
+
+    def _trend_start(self, body: dict) -> dict:
+        initials, job, trend = self._initials(body), Job(body["job"]), clean_trend(body)
+        targets = []
+        for point_id in trend["points"]:
+            point = job.point(point_id)
+            if not format_address(point):
+                raise ValueError(f"{point['name']} has no BACnet address in the list")
+            targets.append({"point": point, "where": self._where(job, point["controller"])})
+        for t in {t["point"]["controller"]: t for t in targets}.values():
+            self._verify_identity(t["point"], t["where"])
+        return {"id": self.trends.start(job, {**trend, "initials": initials}, targets)}
+
+    def _trend_stop(self, _body: dict) -> dict:
+        self.trends.stop(wait=0.5)
+        return {}
+
+    def _recording_remove(self, body: dict) -> dict:
+        kind, row_id = str(body["kind"]), int(body["id"])
+        if kind not in ("snapshot", "trend"):
+            raise ValueError("choose a snapshot or a trend")
+        job, worker = Job(body["job"]), self.snapshots if kind == "snapshot" else self.trends
+        now = worker.status()
+        if now["running"] and now["job"] == job.path.stem and now["id"] == row_id:
+            raise ValueError(f"stop this {kind} before removing it")
+        job.remove_recording(kind, row_id)
+        return {}
+
+    # Report
+
+    def _summary(self, state: dict, points: list[dict], tests: list[dict]) -> dict:
+        overridden = 0
+        if self.mgr.ledger.active():
+            bindings = {n: self._current_binding(state["meta"], n, ids) for n, ids in controller_instances(points).items()}
+            overridden = sum(
+                bool(p["address"] and bindings[p["controller"]] and self._our_override(p, bindings[p["controller"]])) for p in points)
+        return summary(points, tests, state["issues"], overridden, self._startup(state, points)[1])
+
+    @staticmethod
+    def _report_save(body: dict) -> dict:
+        Job(body["job"]).save_report(clean_details(dict(body["report"])))
+        return {}
+
+    def _signoff(self, body: dict) -> dict:
+        job, given = Job(body["job"]), clean_signoff(body)
+        state = job.load()
+        points = self._with_status(state)
+        tests = self._tests(state, points)
+        now = self._summary(state, points, tests)
+        if now["outstanding"] and not body.get("confirm"):
+            raise NeedsConfirm(f"Still outstanding: {', '.join(now['outstanding'])}. Record the sign-off anyway?")
+        return {"id": job.add_signoff({
+            **given, "summary": signoff_text(now), "fingerprint": fingerprint(points, tests, state["issues"], self._startup(state, points)[1])})}
+
+    @staticmethod
+    def _signoff_withdraw(body: dict) -> dict:
+        Job(body["job"]).withdraw_signoff(int(body["id"]))
+        return {}
+
+    def _report(self, job: Job, state: dict) -> str:
+        points = self._with_status(state)
+        tests = self._tests(state, points)
+        details = clean_details(state["meta"].get("report") or {})
+        have = {s["id"] for s in state["snapshots"]}
+        pair = (details["before"], details["after"])
+        compare = self._compare_snapshots(job, *pair) if set(pair) <= have and pair[0] != pair[1] else None
+        listed = {t["id"] for t in state["trends"]}
+        units, startup = self._startup(state, points)
+        return render_job_report({
+            "name": state["meta"]["name"], "revision": state["meta"]["revision"], "details": details,
+            "generated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "points": points, "tests": tests, "runs": {r["id"]: r for r in state["runs"]}, "issues": state["issues"],
+            "summary": self._summary(state, points, tests), "fingerprint": fingerprint(points, tests, state["issues"], startup),
+            "units": units, "startup": startup, "compare": compare, "trends": [job.trend(t) for t in details["trends"] if t in listed], "signoffs": state["signoffs"],
+        })

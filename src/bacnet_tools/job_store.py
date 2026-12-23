@@ -1,6 +1,7 @@
 """Job file persistence adapter: one SQLite file per building (~/.bacnet_tools/jobs/*.bacjob).
 
 Results are only ever added. Removed points stay in the file with their results.
+A failed result raises its issue in the same transaction, so the two cannot disagree.
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
+from .issues import change_issue, follow_outcome
 from .pointlist import format_address
 from .profiles import _slug, data_root
+from .startup import clean_checklist, mark_key
 
 SUFFIX = ".bacjob"
 FORMAT_VERSION = 1
@@ -25,9 +28,18 @@ CREATE TABLE results (id INTEGER PRIMARY KEY AUTOINCREMENT, point_id TEXT NOT NU
 CREATE TABLE revisions (rev INTEGER PRIMARY KEY, data TEXT NOT NULL);
 """
 # Added after 0.5. Older versions ignore these tables, so FORMAT_VERSION stays the same.
-_TEST_TABLES = (
+_ADDED_TABLES = (
     "CREATE TABLE IF NOT EXISTS tests (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, test_id INTEGER NOT NULL, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS issues (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS snapshot_data (snapshot_id INTEGER NOT NULL, controller TEXT NOT NULL, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS trends (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY AUTOINCREMENT, trend_id INTEGER NOT NULL, data TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS samples_by_trend ON samples (trend_id)",
+    "CREATE TABLE IF NOT EXISTS signoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS checklists (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS marks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
 )
 
 
@@ -94,8 +106,11 @@ class Job:
                     raise JobError(f"{self.path.name} {newer}")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 if write:
-                    for statement in _TEST_TABLES:
+                    had_issues = self._has(db, "issues")
+                    for statement in _ADDED_TABLES:
                         db.execute(statement)
+                    if not had_issues:
+                        self._raise_earlier_failures(db)
                 yield db
                 if write:
                     db.execute("COMMIT")
@@ -122,9 +137,13 @@ class Job:
         return [{**json.loads(data), "id": i, "point_id": pid} for i, pid, data in rows]
 
     @staticmethod
-    def _rows(db, table: str) -> list[dict]:
-        """Tests or runs, oldest first. A job made in 0.5 has neither table until it is next written."""
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+    def _has(db, table: str) -> bool:
+        return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
+
+    @classmethod
+    def _rows(cls, db, table: str) -> list[dict]:
+        """Rows of an added table, oldest first. A job made in 0.5 has none of them until it is next written."""
+        if not cls._has(db, table):
             return []
         return [{**json.loads(data), "id": i} for i, data in db.execute(f"SELECT id, data FROM {table} ORDER BY id")]
 
@@ -133,12 +152,21 @@ class Job:
             return self._meta(db)
 
     def load(self) -> dict:
-        """Everything in the job: `meta`, `points` and `tests` (removed ones too), `results`, `revisions` and `runs`."""
+        """Everything in the job: `meta`, `points` and `tests` (removed ones too), `results`, `revisions`, `runs` and the rest.
+
+        Snapshots and trends are only listed here; `snapshot_data` and `trend` read their contents.
+        """
+        with self._open() as db:
+            earlier_version = not self._has(db, "issues")
+        if earlier_version:  # any write adds the new tables and raises issues for failures already in the file
+            with contextlib.suppress(JobError), self._open(write=True):
+                pass
         with self._open() as db:
             return {
                 "meta": self._meta(db), "points": self._points(db), "results": self._results(db),
                 "revisions": [json.loads(r[0]) for r in db.execute("SELECT data FROM revisions ORDER BY rev DESC")],
                 "tests": self._rows(db, "tests"), "runs": self._rows(db, "runs"),
+                **{t: self._rows(db, t) for t in ("issues", "snapshots", "trends", "signoffs", "checklists", "marks")},
             }
 
     def plan(self, make_plan: Callable[[list[dict], set[str]], dict]) -> dict:
@@ -210,6 +238,7 @@ class Job:
             cur = db.execute("INSERT INTO results (point_id, data) VALUES (?, ?)", (point_id, json.dumps(saved)))
             if point.get("retest"):
                 db.execute("UPDATE points SET data = ? WHERE id = ?", (json.dumps({**point, "retest": ""}), point_id))
+            self._follow_result(db, {**saved, "point_id": point_id})
             return {**saved, "id": cur.lastrowid, "point_id": point_id}
 
     def save_test(self, test: dict, test_id: int | None = None) -> int:
@@ -236,4 +265,177 @@ class Job:
 
     def add_run(self, run: dict) -> int:
         with self._open(write=True) as db:
-            return int(db.execute("INSERT INTO runs (test_id, data) VALUES (?, ?)", (run["test_id"], json.dumps(run))).lastrowid)
+            run_id = int(db.execute("INSERT INTO runs (test_id, data) VALUES (?, ?)", (run["test_id"], json.dumps(run))).lastrowid)
+            self._follow_run(db, run)
+            return run_id
+
+    # Issues
+
+    @classmethod
+    def _raise_earlier_failures(cls, db) -> None:
+        points = {p["id"] for p in cls._points(db) if p.get("active", True)}
+        for r in {r["point_id"]: r for r in cls._results(db) if r["point_id"] in points}.values():
+            cls._follow_result(db, r)
+        tests = {t["id"] for t in cls._rows(db, "tests") if t.get("active", True)}
+        for r in {(r["test_id"], r["controller"]): r for r in cls._rows(db, "runs") if r["test_id"] in tests}.values():
+            cls._follow_run(db, r)
+
+    @classmethod
+    def _follow_result(cls, db, r: dict) -> None:
+        cls._follow(db, key=f"point:{r['point_id']}", controller=r["controller"], what=r["name"], outcome=r["outcome"],
+                    note=r.get("note") or "", initials=r["initials"], ts=r["ts"])
+
+    @classmethod
+    def _follow_run(cls, db, r: dict) -> None:
+        cls._follow(db, key=f"test:{r['test_id']}:{r['controller']}", controller=r["controller"], what=r["name"],
+                    outcome=r["outcome"], note=r["detail"], initials=r["initials"], ts=r["ts"])
+
+    @classmethod
+    def _follow(cls, db, *, key: str, **result) -> None:
+        issue = next((i for i in cls._rows(db, "issues") if i["key"] == key), None)
+        changed = follow_outcome(issue, key=key, **result)
+        if changed is not None:
+            cls._put(db, "issues", changed, issue["id"] if issue else None)
+
+    @staticmethod
+    def _put(db, table: str, data: dict, row_id: int | None = None) -> int:
+        text = json.dumps({k: v for k, v in data.items() if k != "id"})
+        if row_id is None:
+            return int(db.execute(f"INSERT INTO {table} (data) VALUES (?)", (text,)).lastrowid)
+        db.execute(f"UPDATE {table} SET data = ? WHERE id = ?", (text, row_id))
+        return row_id
+
+    @classmethod
+    def _one(cls, db, table: str, row_id: int, what: str) -> dict:
+        row = next((r for r in cls._rows(db, table) if r["id"] == int(row_id)), None)
+        if row is None:
+            raise JobError(f"that {what} is no longer in the job")
+        return row
+
+    def save_issue(self, given: dict, initials: str, issue_id: int | None = None) -> int:
+        with self._open(write=True) as db:
+            old = self._one(db, "issues", issue_id, "issue") if issue_id is not None else None
+            return self._put(db, "issues", change_issue(old, given, initials, _now()), issue_id)
+
+    # Startup
+
+    def save_checklist(self, given: dict, checklist_id: int | None = None) -> int:
+        with self._open(write=True) as db:
+            current = [c for c in self._rows(db, "checklists") if c["active"]]
+            old = next((c for c in current if c["id"] == checklist_id), None)
+            if checklist_id is not None and old is None:
+                raise JobError("that checklist is no longer in the job")
+            new = clean_checklist(given, old)
+            if any(c["name"].casefold() == new["name"].casefold() and c is not old for c in current):
+                raise JobError(f"there is already a checklist named {new['name']}")
+            return self._put(db, "checklists", {**new, "active": True}, checklist_id)
+
+    def remove_checklist(self, checklist_id: int) -> None:
+        """Take a checklist off the job. What was marked stays in the file."""
+        with self._open(write=True) as db:
+            self._put(db, "checklists", {**self._one(db, "checklists", checklist_id, "checklist"), "active": False}, checklist_id)
+
+    def add_marks(self, checklist_id: int, item_id: int, units: list[str], *, outcome: str, note: str, initials: str) -> None:
+        """Mark one checklist item on one or more units. A problem raises an issue, and Done closes it."""
+        with self._open(write=True) as db:
+            checklist = self._one(db, "checklists", checklist_id, "checklist")
+            item = next((i for i in checklist["items"] if i["id"] == item_id), None)
+            if item is None or not checklist["active"]:
+                raise JobError("that item is no longer in the checklist")
+            mark = {"checklist": checklist_id, "item": item_id, "outcome": outcome, "note": note, "initials": initials, "ts": _now()}
+            for unit in units:
+                self._put(db, "marks", {**mark, "equipment": unit})
+                self._follow(db, key=f"startup:{mark_key(checklist_id, item_id, unit)}", controller=unit, what=item["text"],
+                             outcome=outcome, note=note, initials=initials, ts=mark["ts"])
+
+    def save_equipment(self, units: list[dict], *, keep_blank: bool) -> None:
+        """Add units, or change their type and location. `keep_blank` leaves a field alone when nothing was given for it."""
+        with self._open(write=True) as db:
+            equipment = self._meta(db).get("equipment", {})
+            known = {n.casefold(): n for n in (*equipment, *(p["controller"] for p in self._points(db) if p.get("active", True)))}
+            for u in units:
+                name = known.setdefault(u["name"].casefold(), u["name"])
+                old = equipment.get(name, {})
+                equipment[name] = {f: u[f] or (old.get(f, "") if keep_blank else "") for f in ("type", "location")}
+            self._set(db, equipment=equipment)
+
+    def remove_equipment(self, name: str) -> None:
+        with self._open(write=True) as db:
+            equipment = self._meta(db).get("equipment", {})
+            equipment[name] = {**equipment.get(name, {}), "removed": True}
+            self._set(db, equipment=equipment)
+
+    def set_device(self, controller: str, device: dict) -> dict:
+        """Keep what a controller said about itself. One that is silent now keeps what it said before."""
+        with self._open(write=True) as db:
+            devices = self._meta(db).get("devices", {})
+            old = devices.get(controller, {})
+            devices[controller] = {**(old if old.get("instance") == device["instance"] else {}), **device, "ts": _now()}
+            self._set(db, devices=devices)
+            return devices[controller]
+
+    # Snapshots and trends
+
+    def add_snapshot(self, label: str, initials: str, total: int) -> int:
+        with self._open(write=True) as db:
+            return self._put(db, "snapshots", {"label": label, "initials": initials, "ts": _now(), "total": total, "controllers": []})
+
+    def add_snapshot_data(self, snapshot_id: int, controller: str, snap: dict) -> None:
+        """Add one controller. `snap` holds its `points`, or an `error` if it could not be read."""
+        with self._open(write=True) as db:
+            head = self._one(db, "snapshots", snapshot_id, "snapshot")
+            db.execute("INSERT INTO snapshot_data VALUES (?, ?, ?)", (snapshot_id, controller, json.dumps(snap)))
+            head["controllers"].append({
+                "name": controller, "points": len(snap.get("points") or []), "error": snap.get("error") or "",
+                "complete": bool(snap.get("complete")),
+            })
+            self._put(db, "snapshots", head, snapshot_id)
+
+    def snapshot_data(self, snapshot_id: int) -> dict[str, dict]:
+        with self._open() as db:
+            self._one(db, "snapshots", snapshot_id, "snapshot")
+            rows = db.execute("SELECT controller, data FROM snapshot_data WHERE snapshot_id = ?", (int(snapshot_id),))
+            return {name: json.loads(data) for name, data in rows}
+
+    def add_trend(self, trend: dict) -> int:
+        with self._open(write=True) as db:
+            return self._put(db, "trends", {**trend, "started": _now(), "ended": "", "reason": ""})
+
+    def add_sample(self, trend_id: int, t: float, values: list) -> None:
+        with self._open(write=True) as db:
+            db.execute("INSERT INTO samples (trend_id, data) VALUES (?, ?)", (trend_id, json.dumps({"t": t, "ts": _now(), "v": values})))
+
+    def end_trend(self, trend_id: int, reason: str) -> None:
+        with self._open(write=True) as db:
+            self._put(db, "trends", {**self._one(db, "trends", trend_id, "trend"), "ended": _now(), "reason": reason}, trend_id)
+
+    def trend(self, trend_id: int) -> tuple[dict, list[dict]]:
+        with self._open() as db:
+            head = self._one(db, "trends", trend_id, "trend")
+            rows = db.execute("SELECT data FROM samples WHERE trend_id = ? ORDER BY id", (int(trend_id),))
+            return head, [json.loads(r[0]) for r in rows]
+
+    def remove_recording(self, kind: str, row_id: int) -> None:
+        """Delete a snapshot or a trend. Unlike results, these only copy what a controller showed."""
+        table, contents, column = {
+            "snapshot": ("snapshots", "snapshot_data", "snapshot_id"), "trend": ("trends", "samples", "trend_id"),
+        }[kind]
+        with self._open(write=True) as db:
+            self._one(db, table, row_id, kind)
+            db.execute(f"DELETE FROM {contents} WHERE {column} = ?", (int(row_id),))
+            db.execute(f"DELETE FROM {table} WHERE id = ?", (int(row_id),))
+
+    # Report
+
+    def save_report(self, details: dict) -> None:
+        with self._open(write=True) as db:
+            self._set(db, report=details)
+
+    def add_signoff(self, signoff: dict) -> int:
+        with self._open(write=True) as db:
+            return self._put(db, "signoffs", {**signoff, "ts": _now(), "withdrawn": ""})
+
+    def withdraw_signoff(self, signoff_id: int) -> None:
+        """Take a sign-off out of the report. It stays in the file."""
+        with self._open(write=True) as db:
+            self._put(db, "signoffs", {**self._one(db, "signoffs", signoff_id, "sign-off"), "withdrawn": _now()}, signoff_id)

@@ -105,7 +105,7 @@ button, a.btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 }
 button:hover, a.btn:hover { border-color: var(--accent); }
-.btn-primary { background: var(--accent); color: var(--on-fill); border-color: var(--accent); font-weight: 600; }
+.btn-primary, a.btn.btn-primary { background: var(--accent); color: var(--on-fill); border-color: var(--accent); font-weight: 600; }
 .btn-primary:hover { filter: brightness(1.08); }
 .btn-danger { background: var(--bad); color: var(--on-fill); border-color: var(--bad); font-weight: 600; }
 .btn-danger:hover { filter: brightness(1.08); }
@@ -296,7 +296,7 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
   .checkout .scroll { max-height: 30vh; }
   #point-card { order: -1; }
 }
-.job-tabs { display: flex; gap: 4px; }
+.job-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
 .override-bar {
   display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 16px;
   background: var(--warnbg); color: var(--warn); font-weight: 600;
@@ -328,6 +328,7 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 .change-table { max-height: 320px; }
 .job-page details > summary { cursor: pointer; font-weight: 600; }
 .job-page td { white-space: normal; }
+.job-page .scroll { min-height: 0; }
 
 /* Functional tests */
 .job-main > .tests { display: grid; grid-template-columns: 260px minmax(0, 1fr); align-items: start; }
@@ -354,3 +355,54 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
   .step-edit > li > .grow { flex-basis: 75%; }
   .step-tools { margin-left: auto; }
 }
+
+/* Issues, snapshots, trends and report */
+.check-list { display: flex; flex-wrap: wrap; gap: 6px 16px; max-height: 180px; overflow: auto; }
+.pair { display: flex; gap: 6px; }
+.pair > * { flex: 1; min-width: 0; }
+.issue-log { display: grid; gap: 8px; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); padding-top: 10px; overflow-wrap: anywhere; }
+.job-page tr.active { background: var(--accent-bg); }
+.job-main > .report-tab { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 900px) { .job-main > .report-tab { grid-template-columns: minmax(0, 1fr); } }
+.trends { display: grid; gap: 14px; }
+.trend { margin: 0; }
+.trend figcaption { margin-bottom: 6px; }
+.trend figcaption span { color: var(--mute); }
+.trend-plot { position: relative; padding-left: 52px; touch-action: pan-y; }
+.trend-plot svg { display: block; width: 100%; height: 90px; overflow: visible; }
+.trend-plot > :is(.hi, .mid, .lo) { position: absolute; left: 0; width: 46px; text-align: right; font-size: 11px; color: var(--mute); }
+.trend-plot > .hi { top: -3px; }
+.trend-plot > .mid { top: 37px; }
+.trend-plot > .lo { bottom: -3px; }
+.trend path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
+.trend .grid { stroke: var(--line); stroke-width: 1; }
+.trend .line { stroke: var(--accent); stroke-width: 2; }
+.trend-plot > .cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--mute); pointer-events: none; }
+.trend-plot > .tip {
+  position: absolute; top: 2px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel); font-weight: 600; white-space: nowrap; pointer-events: none;
+}
+.trend-axis { display: flex; justify-content: space-between; padding-left: 52px; font-size: 11px; color: var(--mute); }
+@media (max-width: 600px) { /* keep the issue and its buttons in reach */
+  #tab-issues :is(th, td):is(:nth-child(1), :nth-child(5), :nth-child(6)) { display: none; }
+  #tab-issues .actions-cell { white-space: normal; }
+  #tab-issues .actions-cell > * { margin: 2px 0; }
+}
+
+/* Startup checklists */
+.unit-tools { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.unit-tools > .grow { min-width: 0; width: 90px; }
+.unit-item { display: flex; align-items: center; padding-left: 12px; border-bottom: 1px solid var(--line); }
+.unit-item > input { width: 18px; height: 18px; flex: none; }
+.unit-item > button { flex: 1; min-width: 0; display: grid; gap: 4px; justify-content: stretch; padding: 10px 12px; border: 0; background: none; text-align: left; }
+.unit-item progress { width: 100%; height: 6px; accent-color: var(--ok); }
+.unit-item.active { background: var(--accent-bg); }
+#unit-list { max-height: 60vh; }
+.mark-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.mark-list > li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.mark-list .grow { min-width: 0; overflow-wrap: anywhere; }
+.mark-list button { min-height: 40px; }
+.dlg-scroll { max-height: 45vh; overflow: auto; }
+#device-notes { margin: 10px 16px; }
+#ctrl-rows td:not(:first-child) { min-width: 120px; }
+@media (max-width: 900px) { #unit-list { max-height: 30vh; } }

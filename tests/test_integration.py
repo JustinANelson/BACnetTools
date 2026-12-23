@@ -230,7 +230,8 @@ class ArchitectureTests(unittest.TestCase):
     SRC = Path(__file__).resolve().parent.parent / "src" / "bacnet_tools"
     PURE = [
         "bacnet", "decode", "device", "html_report", "snapshot",
-        "vendors", "ledger", "topology", "checklist", "pointlist", "functest",
+        "vendors", "ledger", "topology", "checklist", "pointlist", "functest", "issues", "trend", "cxreport",
+        "ede", "startup",
         "mstp/crc", "mstp/cobs", "mstp/frames", "mstp/framer", "mstp/mstp_node",
         "mstp/analysis", "mstp/compare", "mstp/report", "mstp/monitor",
         "mstp/sim", "mstp/scenarios",
@@ -241,7 +242,7 @@ class ArchitectureTests(unittest.TestCase):
     FORBIDDEN = {"os", "sys", "socket", "serial", "time", "datetime", "pathlib", "subprocess", "io", "builtins"}
     ADAPTERS = {
         "pcapio", "capture", "cli", "live", "web", "client", "serial_io", "doctor", "adapters",
-        "profiles", "checklist_runner", "shell", "ledger_store", "job_store", "job_api", "functest_runner",
+        "profiles", "checklist_runner", "shell", "ledger_store", "job_store", "job_api", "functest_runner", "recorder",
     }
 
     def imports(self, name):

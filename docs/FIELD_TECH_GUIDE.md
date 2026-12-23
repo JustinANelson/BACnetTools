@@ -31,6 +31,22 @@ Open **Point Checkout** in the sidebar (BACnet/IP controllers, including those b
 
 Keep the program open while a test runs. If the computer loses power or the network, points can stay overridden: open BACnetTools again and use **Release all**.
 
+**Taking over from the vendor's tool:**
+
+1. Get the points in. Under **Points list**, import an EDE file if the vendor's tool can export one. If you have no list, open **Controllers**, choose **Search network**, then **Add to list** to read the points from the controllers.
+2. Check ranges and tolerances. EDE files have no tolerances, and controllers don't give a range, so add them by exporting the list to Excel.
+3. Under **Startup**, use the example checklist or write your own. Select one unit or many, then mark each step **Done**. Use **More** for a note, a problem or N/A.
+4. Under **Controllers**, choose **Check models and firmware** to find controllers that are silent or have a different version from the rest.
+
+Loading applications, firmware and addresses still needs the vendor's tool.
+
+**Finishing a job:**
+
+- **Issues** lists everything that failed. Passing the point or test closes its issue. Add your own for things like missing access, and use **Assigned to** for whoever has to fix it.
+- **Snapshots** record every point on the controllers you choose. Take one before the work and one after, then **Compare** to see changed setpoints and overrides.
+- **Trends** record points over time, such as a morning warm-up. Keep the program open and stop the computer from going to sleep while it records.
+- **Report** shows what is still outstanding and makes the commissioning report. Fill in the details, choose what to include, then **Open report to print**. **Record a sign-off** notes who accepted the job and what state it was in; use the signature lines on the printed copy if you need a signature.
+
 Each job is one file in `.bacnet_tools\jobs` in your user folder. Hover over the progress text for its full path, and copy that file to back up the job.
 
 ## 3. Five-Command CLI Cheat Sheet

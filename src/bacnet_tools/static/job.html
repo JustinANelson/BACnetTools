@@ -23,8 +23,13 @@ try {
     </div>
   </div>
   <nav class="job-tabs" id="tabs" aria-label="Job" hidden>
+    <button type="button" class="nav-btn" data-tab="startup">Startup</button>
     <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
     <button type="button" class="nav-btn" data-tab="tests">Tests</button>
+    <button type="button" class="nav-btn" data-tab="issues" id="tab-issues-btn">Issues</button>
+    <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
+    <button type="button" class="nav-btn" data-tab="trends">Trends</button>
+    <button type="button" class="nav-btn" data-tab="report">Report</button>
     <button type="button" class="nav-btn" data-tab="list">Points list</button>
     <button type="button" class="nav-btn" data-tab="controllers">Controllers</button>
   </nav>
@@ -59,6 +64,28 @@ try {
       <label class="stack">Building or project name <input type="text" id="new-job-name" required maxlength="80"></label>
       <button class="btn-primary big">Start job</button>
     </form>
+  </section>
+
+  <section id="tab-startup" class="tests" hidden>
+    <aside class="card">
+      <div class="card-head row-between"><h2>Equipment</h2>
+        <label>Show <select id="unit-filter">
+          <option value="">all</option>
+          <option value="todo">not finished</option>
+          <option value="fail">with a problem</option>
+        </select></label>
+      </div>
+      <div class="pad row-gap unit-tools">
+        <input type="text" id="unit-search" class="grow" placeholder="Search" aria-label="Search equipment">
+        <button type="button" id="unit-all">Select all</button>
+      </div>
+      <div class="scroll" id="unit-list"></div>
+      <div class="pad row-gap">
+        <button type="button" id="add-units">Add equipment</button>
+        <a class="btn" id="dl-startup">Startup CSV</a>
+      </div>
+    </aside>
+    <div class="card pad stack-gap" id="checklist-card"></div>
   </section>
 
   <section id="tab-checkout" class="checkout" hidden>
@@ -103,6 +130,108 @@ try {
     </div>
   </section>
 
+  <section id="tab-issues" hidden>
+    <div class="card">
+      <div class="card-head row-between">
+        <h2>Issues</h2>
+        <div class="row-gap">
+          <label>Show <select id="issue-filter">
+            <option value="">not closed</option>
+            <option value="fixed">ready to recheck</option>
+            <option value="closed">closed</option>
+            <option value="all">all</option>
+          </select></label>
+          <a class="btn" id="dl-issues">Issues CSV</a>
+          <button type="button" id="new-issue" class="btn-primary">New issue</button>
+        </div>
+      </div>
+      <p class="pad muted flat">A failed point or test adds an issue by itself, and passing it closes the issue.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>No.</th><th>Status</th><th>Controller</th><th>Issue</th><th>Assigned to</th><th>Last change</th><th></th></tr></thead>
+        <tbody id="issue-rows"></tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section id="tab-snapshots" hidden>
+    <div class="card pad">
+      <h2>Take a snapshot</h2>
+      <p class="muted">Reads every point on the controllers you choose, with overrides and defaults. Take one before the work and one after, then compare them. Nothing is changed on the controllers.</p>
+      <form id="snap-form" class="stack-gap">
+        <label class="stack">Name <input type="text" id="snap-label" maxlength="80" placeholder="Before changes"></label>
+        <div class="check-list" id="snap-ctrls"></div>
+        <div class="row-gap">
+          <button class="btn-primary big" id="snap-go">Take snapshot</button>
+          <button type="button" id="snap-all">Select all</button>
+          <button type="button" id="snap-none">Clear</button>
+        </div>
+      </form>
+      <div class="note row-between" id="snap-now" role="status" hidden><span id="snap-text"></span><button type="button" id="snap-stop">Stop</button></div>
+    </div>
+    <div class="card"><div class="scroll"><table>
+      <thead><tr><th>Snapshot</th><th>Taken</th><th>Contents</th><th></th></tr></thead>
+      <tbody id="snap-rows"></tbody>
+    </table></div></div>
+    <div class="card pad stack-gap" id="cmp-card" hidden>
+      <h2>Compare</h2>
+      <div class="row-gap">
+        <label>Before <select id="cmp-before"></select></label>
+        <label>After <select id="cmp-after"></select></label>
+        <button type="button" id="cmp-go" class="btn-primary">Compare</button>
+      </div>
+      <div id="compare-out" class="stack-gap"></div>
+    </div>
+  </section>
+
+  <section id="tab-trends" hidden>
+    <div class="card pad">
+      <h2>Record a trend</h2>
+      <p class="muted">Reads the points on a schedule until the time is up or you stop it. Keep this program open while it records.</p>
+      <form id="trend-form" class="stack-gap">
+        <div class="form-grid">
+          <label>Name <input type="text" id="trend-name" maxlength="80" placeholder="Morning warm-up"></label>
+          <label>Read every (seconds) <input type="number" id="trend-every" min="2" max="3600" value="10"></label>
+          <label>Record for <span class="pair"><input type="number" id="trend-for" min="1" value="30"><select id="trend-unit" aria-label="Unit of time"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select></span></label>
+        </div>
+        <div class="row-gap"><input type="text" id="trend-search" placeholder="Search points" aria-label="Search points"><span class="muted" id="trend-count"></span></div>
+        <div class="check-list" id="trend-points"></div>
+        <div><button class="btn-primary big" id="trend-go">Start recording</button></div>
+      </form>
+      <div class="note row-between" id="trend-now" role="status" hidden><span id="trend-text"></span><button type="button" id="trend-stop">Stop recording</button></div>
+    </div>
+    <div class="card" id="trend-card">
+      <div class="scroll"><table>
+        <thead><tr><th>Trend</th><th>Started</th><th>Points</th><th>State</th><th></th></tr></thead>
+        <tbody id="trend-rows"></tbody>
+      </table></div>
+      <div id="trend-out" class="pad"></div>
+    </div>
+  </section>
+
+  <section id="tab-report" class="report-tab" hidden>
+    <div class="card pad stack-gap">
+      <h2>Commissioning report</h2>
+      <form id="report-form" class="stack-gap">
+        <div id="report-fields" class="stack-gap"></div>
+        <div><button>Save details</button></div>
+      </form>
+    </div>
+    <div class="stack-gap">
+      <div class="card pad stack-gap">
+        <div id="report-state"></div>
+        <a class="btn btn-primary big" id="open-report" target="_blank" rel="noopener">Open report to print</a>
+        <a class="btn" id="save-report-file">Save as a file</a>
+      </div>
+      <div class="card">
+        <div class="card-head row-between"><h2>Sign-off</h2><button type="button" id="add-signoff">Record a sign-off</button></div>
+        <div class="scroll"><table>
+          <thead><tr><th>Who</th><th>When</th><th>Covered</th><th>Note</th><th></th></tr></thead>
+          <tbody id="signoff-rows"></tbody>
+        </table></div>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-list" hidden>
     <div class="card pad">
       <div class="row-between">
@@ -114,7 +243,7 @@ try {
           <button type="button" id="copy-ctrl">Copy a controller</button>
         </div>
       </div>
-      <p class="muted">To revise the list, export it, edit it in Excel, then import it again. You see every change before it is applied, and results stay with their points.</p>
+      <p class="muted">Import the list from Excel, or an EDE file exported from the manufacturer's tool. To revise the list, export it, edit it in Excel, then import it again. You see every change before it is applied, and results stay with their points.</p>
       <details id="import-box">
         <summary>Import a new or revised list</summary>
         <div class="stack-gap">
@@ -154,10 +283,36 @@ try {
         <span id="find-status" class="muted" role="status"></span>
       </form>
     </div>
-    <div class="card"><div class="scroll"><table>
-      <thead><tr><th>Controller</th><th>Device instance</th><th>Network address</th><th></th></tr></thead>
-      <tbody id="ctrl-rows"></tbody>
-    </table></div></div>
+    <div class="card" id="found-card" hidden>
+      <div class="card-head row-between">
+        <h2>Found, but not in the points list</h2>
+        <div class="row-gap">
+          <span class="muted" id="found-status" role="status"></span>
+          <label><input type="checkbox" id="found-io" checked> Inputs and outputs only</label>
+          <button type="button" id="found-all">Add all to list</button>
+        </div>
+      </div>
+      <p class="pad muted flat">Adding one reads its points from the controller. Use this when there is no list to import.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Device instance</th><th>Network address</th><th>Vendor</th><th></th></tr></thead>
+        <tbody id="found-rows"></tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <div class="card-head row-between">
+        <h2>Controllers</h2>
+        <div class="row-gap">
+          <span class="muted" id="check-status" role="status"></span>
+          <button type="button" id="check-devices">Check models and firmware</button>
+          <a class="btn" id="dl-devices">Controllers CSV</a>
+        </div>
+      </div>
+      <div class="note warn" id="device-notes" hidden></div>
+      <div class="scroll"><table>
+        <thead><tr><th>Controller</th><th>Device instance</th><th>Network address</th><th>Model</th><th>Status</th><th></th></tr></thead>
+        <tbody id="ctrl-rows"></tbody>
+      </table></div>
+    </div>
     <div class="card pad" id="compare" hidden></div>
   </section>
 </main>
@@ -166,5 +321,7 @@ try {
 <datalist id="point-names"></datalist>
 <div id="toast" class="toast" role="alert" hidden></div>
 <script src="/job.js"></script>
+<script src="/closeout.js"></script>
+<script src="/startup.js"></script>
 </body>
 </html>

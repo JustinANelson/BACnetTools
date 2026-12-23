@@ -53,6 +53,43 @@ def diff_snapshots(before: dict, after: dict) -> list[dict]:
     return changes
 
 
+FIELD_TITLES = {
+    "present_value": "Value", "relinquish_default": "Default when released", "out_of_service": "Out of service",
+    "active_priority": "Priority in control", "added": "New point", "removed": "Point gone",
+}
+_READING_OBJECTS = frozenset({0, 1, 3, 4, 13, 14})  # inputs and outputs, whose values move by themselves
+
+
+def is_setting(obj_type: int, change: dict) -> bool:
+    """Whether a change is likely something a person did, rather than equipment running normally."""
+    field = change["field"]
+    if field == "present_value":
+        return obj_type not in _READING_OBJECTS
+    if field == "active_priority":  # programs command at 9 to 16; 1 to 8 is a manual or safety override
+        return any(isinstance(v, int) and v <= 8 for v in (change["before"], change["after"]))
+    return True
+
+
+def compare_job_snapshots(before: dict[str, dict], after: dict[str, dict]) -> list[dict]:
+    """Compare two sets of controller snapshots, keyed by controller name."""
+    out = []
+    for name in dict.fromkeys([*before, *after]):
+        a, b = before.get(name), after.get(name)
+        problems = [
+            f"not in the {label} snapshot" if snap is None else f"could not be read for the {label} snapshot: {snap['error']}"
+            for label, snap in (("before", a), ("after", b)) if snap is None or snap.get("error")
+        ]
+        row: dict = {"controller": name, "compared": not problems, "problems": problems, "settings": [], "readings": []}
+        if a is not None and b is not None and not problems:
+            row["problems"] = snapshot_warnings(a, b)
+            types = {f"{p.get('type_name', p['obj_type'])},{p['instance']}": int(p["obj_type"]) for p in [*a["points"], *b["points"]]}
+            for c in diff_snapshots(a, b):
+                kind = "settings" if is_setting(types[c["object"]], c) else "readings"
+                row[kind].append({**c, "what": FIELD_TITLES[c["field"]]})
+        out.append(row)
+    return out
+
+
 def snapshot_warnings(before: dict, after: dict) -> list[str]:
     """Explain why a diff may be misleading: points missing from a partial snapshot look added or removed."""
     return [

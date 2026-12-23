@@ -30,6 +30,8 @@ def main() -> int:
     if shutil.which("node"):
         results.append(step("js-syntax", ["node", "--check", "src/bacnet_tools/static/app.js"]))
         results.append(step("js-syntax (job)", ["node", "--check", "src/bacnet_tools/static/job.js"]))
+        results.append(step("js-syntax (closeout)", ["node", "--check", "src/bacnet_tools/static/closeout.js"]))
+        results.append(step("js-syntax (startup)", ["node", "--check", "src/bacnet_tools/static/startup.js"]))
     else:
         print("\n== js-syntax: skipped (node not installed)")
     results.append(step("tests", [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests", "-t", "."]))

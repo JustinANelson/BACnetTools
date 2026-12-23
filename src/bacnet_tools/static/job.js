@@ -1,5 +1,6 @@
 "use strict";
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
+// closeout.js adds issues, snapshots, trends and the report. startup.js adds startup checklists and found controllers.
 
 const $ = id => document.getElementById(id);
 const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
@@ -81,12 +82,14 @@ async function openJob(slug) {
   await reload(slug);
   history.replaceState(null, "", `/job?job=${encodeURIComponent(slug)}`);
   $("tabs").hidden = $("change-job").hidden = false;
-  for (const [id, path] of [["dl-results", "results"], ["dl-history", "history"], ["dl-points", "points"], ["dl-tests", "tests"], ["dl-runs", "runs"]]) {
+  for (const [id, path] of [["dl-results", "results"], ["dl-history", "history"], ["dl-points", "points"], ["dl-tests", "tests"], ["dl-runs", "runs"], ["dl-issues", "issues"]]) {
     $(id).href = `/api/job/${path}.csv?job=${encodeURIComponent(slug)}`;
   }
   ctrl = null;
   testId = draft = null;
   picked.clear();
+  resetCloseout();
+  resetStartup();
   closePoint();
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
@@ -99,7 +102,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "checkout", "tests", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "startup", "checkout", "tests", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -136,6 +139,8 @@ function render() {
   }));
   renderPoints();
   renderTests();
+  renderCloseout();
+  renderStartup();
   renderList();
   renderControllers();
 }
@@ -361,6 +366,7 @@ $("release-all").onclick = ev => busy(ev.target, async () => {
   else toast(`Released ${r.released.length}`, "ok");
   await refreshOverrides();
   if (cur) readPoint(cur);
+  await freshReport();
 });
 
 // --- Points list ---
@@ -511,6 +517,7 @@ function renderControllers() {
   $("ctrl-rows").replaceChildren(...job.controllers.map(c => el("tr", {},
     el("td", {}, el("b", {}, c.name)), el("td", {}, String(c.device_instance ?? c.binding?.device_instance ?? "")),
     el("td", {}, c.binding ? where(c.binding) : el("span", { cls: "pill warn" }, "not found yet")),
+    ...deviceCells(c),
     el("td", { cls: "actions-cell" }, button(c.binding ? "Change" : "Link by hand", () => linkController(c)),
       c.binding && button("Compare with list", ev => busy(ev.target, () => compareController(c.name)))))));
 }
@@ -527,6 +534,7 @@ $("find-form").onsubmit = ev => {
       $("find-status").textContent = `Found ${devices.length} device(s), linked ${r.linked.length} of ${job.controllers.length} controllers.` +
         r.duplicates.map(d => ` ${d.name} was not linked: its device instance is used at ${d.addresses.join(" and ")}.`).join("");
       await refresh();
+      renderFound();
     } catch (e) { $("find-status").textContent = ""; throw e; }
   });
 };
@@ -798,11 +806,12 @@ function renderEditor() {
     }), "btn-primary big"), button("Cancel", () => { draft = null; renderTests(); }, "big")));
 }
 
-// --- Start ---
-(async () => {
+// --- Start, once the other scripts have loaded too ---
+document.addEventListener("DOMContentLoaded", async () => {
   const slug = new URLSearchParams(location.search).get("job");
   refreshOverrides();
   try { if (slug) await openJob(slug); else await showJobs(); }
   catch (e) { toast(e.message, "err"); await showJobs(); }
   pollRun();
-})();
+  pollRecording();
+});
