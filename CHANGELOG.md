@@ -5,6 +5,16 @@ All notable changes to BACnetTools will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Point Checkout** (`/job` in the web UI): one job file per building, with a points list, guided point-to-point checkout, progress by controller and CSV results. BACnet/IP only, including controllers behind a router.
+- **Points list revisions**: import a CSV or paste from Excel, preview every change, then apply it. Results stay with their points, and tested points whose address, units, range or controller changed are flagged for retest.
+- Compare a controller with the points list, and copy one controller's points to others.
+
+### Fixed
+- Selecting a controller behind an MS/TP router in **Discover & Points** could address the wrong MAC: its hex address was read as decimal, so MAC 16 (`10` in hex) became MAC 10.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

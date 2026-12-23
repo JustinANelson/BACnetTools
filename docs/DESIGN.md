@@ -15,3 +15,8 @@ analysis, client, and virtual-device tooling suite.
 - **Field Commissioning & Workbench v0.3**: Override safety ledger with one-click Release All and CSV export, server-side `--read-only` safe mode, saved JSON site profiles, declarative commissioning checklists with HTML/CSV reports, interactive REPL (`shell`), 220+ vendor ASHRAE registry, `WritePropertyMultiple` / `ReadRange` / `COVNotification` / `Schedule` / `Calendar` / `Alarm` codecs, `max-master-waste` MS/TP diagnostic, BBMD audit + Mermaid/SVG topology maps, SSE live frame streaming, Web UI before/after capture compare, Siemens P1/P2 Web UI tools, portable `.pyz` zipapp builder, and tag-triggered PyPI/GitHub release workflow.
 - **Safety & Data Integrity v0.3.1**: Override ledger tracks the real priority slot, WritePropertyMultiple, out-of-service and unanswered writes, and survives restarts; web API refuses cross-origin requests; segmented replies, walks, and COV subscriptions report missing data instead of hiding it.
 - **Field Compatibility v0.4**: MS/TP extended frames (COBS, CRC-32K), batched device walks, routed virtual-device replies, SLL2 captures, renewed BBMD registration for live listening, and Python 3.11-3.14 with Windows CI.
+- **Point Checkout (startup and Cx phase 1)**: job files, points lists with previewed revisions and retest flags, list-to-controller comparison, and guided checkout with tracked overrides.
+
+## Planned
+- **Startup and Cx phase 2**: reusable functional tests by point name, run with a Stop button and overrides released when a test ends.
+- **Startup and Cx phase 3**: issues list, before/after snapshots, trends, and a printable Cx report with sign-off.

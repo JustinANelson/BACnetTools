@@ -9,7 +9,22 @@ Double-click **`BACnetTools.bat`** (or run `python -m bacnet_tools ui --open`).
 - **Capture Analyzer**: Drop any Wireshark `.pcap` / `.pcapng` to diagnose token drops, CRC errors, or broadcast storms.
 - **Tools & Diagnostics**: Pick your USB-RS485 COM port, run **Auto-Detect Baud**, or check **System & Non-Admin** status.
 
-## 2. Five-Command CLI Cheat Sheet
+## 2. Check Out Points on a Job
+Open **Point Checkout** in the sidebar (BACnet/IP controllers, including those behind a router).
+
+1. **Start a job** for the building, then import the points list: paste the cells from Excel or choose a CSV file. **Blank template** gives you a starter VAV list. The controller and point name columns are required. Device instance, address, units, range and tolerance are used if present, and your own columns are kept.
+2. For repeated equipment, set up one controller and use **Copy a controller**.
+3. On **Controllers**, click **Search network**. Controllers link by device instance; link any others by hand. **Compare with list** shows missing, extra and mismatched points.
+4. On **Checkout**, choose a point:
+   - **Inputs**: type your meter reading to compare it with the live value.
+   - **Outputs**: command it, confirm what the equipment did, then **Release** it. It cannot pass until it is released.
+5. Enter your initials once, then use **Pass**, **Fail** (needs a note) or **N/A**.
+
+**When the points list is revised:** use **Export for Excel**, edit it and import it again, or use **Edit** for one point. You see every change before it applies. Results stay with their points, and tested points whose address, units, range or controller changed show **Retest**. Importing a list for some controllers leaves the others alone.
+
+Each job is one file in `.bacnet_tools\jobs` in your user folder. Hover over the progress text for its full path, and copy that file to back up the job.
+
+## 3. Five-Command CLI Cheat Sheet
 ```powershell
 $env:PYTHONPATH = "src"
 
@@ -22,7 +37,7 @@ python -m bacnet_tools release 192.168.10.21 av 1       # Release Priority 8 ove
 python -m bacnet_tools doctor                           # Check COM ports, UDP 47808, & permissions
 ```
 
-## 3. Quick Troubleshooting Table
+## 4. Quick Troubleshooting Table
 
 | Symptom | Likely Cause | What to Check |
 | :--- | :--- | :--- |

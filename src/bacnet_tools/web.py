@@ -46,6 +46,7 @@ from .bip.sim import simulate_bip
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE, BacnetPoint, VirtualDevice
 from .doctor import list_network_interfaces, run_doctor
 from .html_report import render_html_report
+from .job_api import CSV_TYPE, JobApi
 from .ledger import OverrideLedger, applied_writes, is_release, release_command
 from .mstp.analysis import AnalysisConfig, analyze
 from .mstp.compare import compare as compare_mstp
@@ -268,6 +269,7 @@ class WorkbenchManager:
 
 def make_handler(session_or_mgr):
     mgr = session_or_mgr if isinstance(session_or_mgr, WorkbenchManager) else WorkbenchManager(session_or_mgr)
+    jobs = JobApi(mgr)
 
     def _track_wpm(body: dict, writes: list[tuple], port: int, dnet: int | None, res: dict | None) -> None:
         for (ot, inst, prop, val, vtype, prio), confirmed in applied_writes(writes, res):
@@ -348,6 +350,23 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "styles.css").read_bytes(), "text/css; charset=utf-8")
             elif url.path == "/app.js":
                 self._send(200, (STATIC / "app.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/job":
+                self._send(200, (STATIC / "job.html").read_bytes(), "text/html; charset=utf-8")
+            elif url.path == "/job.js":
+                self._send(200, (STATIC / "job.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path.startswith("/api/job"):
+                try:
+                    payload, filename = jobs.get(url.path, q)
+                except LookupError:
+                    self._json({"error": "not found"}, 404)
+                except (ValueError, OSError) as exc:
+                    self._json({"error": str(exc)}, 400)
+                else:
+                    if filename is None:
+                        self._json(payload)
+                    else:
+                        self._send(200, payload.encode("utf-8"), CSV_TYPE,
+                                   {"Content-Disposition": f'attachment; filename="{filename}"'})
             elif url.path == "/api/doctor":
                 self._json(run_doctor())
             elif url.path == "/api/token":
@@ -517,6 +536,17 @@ def make_handler(session_or_mgr):
                         return
                     mgr.read_only = bool(body.get("read_only", mgr.read_only))
                     self._json({"ok": True, "read_only": mgr.read_only, "locked": mgr.read_only_locked})
+                    return
+
+                if url.path.startswith("/api/job"):
+                    try:
+                        self._json(jobs.post(url.path, body))
+                    except PermissionError as exc:
+                        self._json({"error": str(exc)}, 403)
+                    except KeyError as exc:
+                        self._json({"error": f"missing {exc}"}, 400)
+                    except LookupError:
+                        self._json({"error": "not found"}, 404)
                     return
 
                 mutating_paths = {

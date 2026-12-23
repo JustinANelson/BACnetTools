@@ -112,6 +112,15 @@ class OverrideEntry:
         )
 
 
+def slot_key(*, transport: str, target: str, obj_type: str | int, instance: int, prop_id: int, priority: int | None,
+             port: int | None = None, dnet: int | None = None, dadr: str = "", link: str = "") -> tuple:
+    """Comparable identity of the priority slot a write lands in, equal to `OverrideEntry.slot`."""
+    return OverrideEntry(
+        0, "", transport, target, port, dnet, dadr, obj_type, instance, prop_id,
+        effective_priority(prop_id, priority), None, None, link=link,
+    ).slot
+
+
 class OverrideLedger:
     """Tracks active and released BACnet overrides for audit and bulk release."""
 

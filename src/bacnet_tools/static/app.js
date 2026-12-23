@@ -147,7 +147,7 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
 }
 
 // --- Sidebar view switching ---
-for (const btn of document.querySelectorAll(".nav-btn")) {
+for (const btn of document.querySelectorAll(".nav-btn[data-view]")) {
   btn.onclick = () => {
     for (const b of document.querySelectorAll(".nav-btn")) b.removeAttribute("aria-current");
     btn.setAttribute("aria-current", "page");
@@ -754,7 +754,8 @@ $("exp-discover-btn").onclick = async () => {
       $("exp-ip").value = d.ip;
       $("exp-uport").value = d.port;
       $("exp-dnet").value = d.snet ?? "";
-      $("exp-dadr").value = d.sadr ?? "";
+      // The server reads plain digits as a decimal MAC, and I-Am addresses arrive as hex
+      $("exp-dadr").value = d.sadr?.length === 2 ? parseInt(d.sadr, 16) : (d.sadr ?? "").replace(/(..)(?=.)/g, "$1:");
       selectedDeviceInstance = d.instance;
       walkSelectedDevice();
     };
