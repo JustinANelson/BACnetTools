@@ -241,6 +241,9 @@ class MstpMasterNode:
                 self.retry_count = 0
                 self._enter("PASS_TOKEN", now_ns)
                 return [self._emit(TOKEN, self.ns)]
+            if frame.src != self.ts:
+                # Another node is using the bus too. Drop the token, or two nodes that claimed it together poll forever.
+                self._enter("IDLE", now_ns)
             return []
 
         if self.state == "WAIT_FOR_REPLY":

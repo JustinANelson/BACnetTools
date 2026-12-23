@@ -198,6 +198,34 @@ class MstpNodeTests(unittest.TestCase):
         tx2 = n2.on_frame(decode_frame(build_frame(TOKEN, 20, 10)), 2_000_000)
         self.assertTrue(any(decode_frame(b).frame_type == DATA_NOT_EXPECTING_REPLY for b in tx2))
 
+    def test_two_nodes_that_claim_the_token_together_back_off(self):
+        nodes = [MstpMasterNode(MstpNodeConfig(ts=ts, max_master=5, npoll=1), VirtualDevice(1000 + ts, f"N{ts}")) for ts in (1, 2)]
+        polls = [n.tick(600_000_000) for n in nodes]  # a late clock: both have waited long enough
+        self.assertEqual([decode_frame(p[0]).frame_type for p in polls], [POLL_FOR_MASTER] * 2)
+        for node, heard in zip(nodes, reversed(polls)):
+            self.assertEqual(node.on_frame(decode_frame(heard[0]), 600_000_000), [])
+            self.assertEqual(node.state, "IDLE")
+        # Now node 1's time is up first, and node 2 answers its poll
+        poll = nodes[0].tick(1_115_000_000)
+        self.assertEqual(nodes[1].tick(1_115_000_000), [])
+        reply = nodes[1].on_frame(decode_frame(poll[0]), 1_115_000_000)
+        nodes[0].on_frame(decode_frame(reply[0]), 1_115_000_000)
+        self.assertEqual((nodes[0].ns, nodes[0].sole_master), (2, False))
+
+    def test_a_slow_virtual_bus_still_forms_a_ring(self):
+        ctrl = DeviceController(MstpMasterNode(MstpNodeConfig(ts=1, max_master=5, npoll=1), VirtualDevice(1001, "N1")))
+        peer = MstpMasterNode(MstpNodeConfig(ts=2, max_master=5, npoll=1), VirtualDevice(1002, "N2"))
+        session = LiveSession("vbus", 38400, device=ctrl)
+        ctrl.send_who_is()
+        session.start(virtual_bus_source(ctrl, peers=[peer], tick_s=0.06))  # both nodes are always due in the same turn
+        try:
+            end = time.monotonic() + 15
+            while 2 not in ctrl.node.discovered_devices and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertIn(2, ctrl.node.discovered_devices)
+        finally:
+            session.stop()
+
     def test_pass_token_retry_and_recovery(self):
         n1 = MstpMasterNode(MstpNodeConfig(ts=10, max_master=30), VirtualDevice(1010, "Node10"))
         n1.ns = 20

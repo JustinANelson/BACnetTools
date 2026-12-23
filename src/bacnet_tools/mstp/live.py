@@ -510,18 +510,17 @@ def virtual_bus_source(device: DeviceController, peers: list[MstpMasterNode] | N
                     for tx in p.on_frame(f, now_ns):
                         wire_q.append((pid, tx))
 
+        nodes = [("local", device), *((f"peer-{idx}", p) for idx, p in enumerate(bus_peers))]
         while not session.stop_event.is_set():
             now = time.monotonic_ns() + offset_ns
-            for tx in device.tick(now):
-                wire_q.append(("local", tx))
-            for idx, p in enumerate(bus_peers):
-                for tx in p.tick(now):
-                    wire_q.append((f"peer-{idx}", tx))
             steps = 0
-            while wire_q and steps < 64:
-                sender_id, raw = wire_q.popleft()
-                deliver(sender_id, raw, now)
-                steps += 1
+            for node_id, node in nodes:
+                wire_q.extend((node_id, tx) for tx in node.tick(now))
+                # Each node hears what is already on the wire before its own turn, so two cannot talk at once
+                while wire_q and steps < 64:
+                    sender_id, raw = wire_q.popleft()
+                    deliver(sender_id, raw, now)
+                    steps += 1
             session.stop_event.wait(tick_s)
 
     return run

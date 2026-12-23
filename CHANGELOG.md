@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Commissioning report**: one page to print, save as PDF or email, with what is outstanding, issues, checkout results, functional tests, the before and after comparison, trends and signature lines. Recorded sign-offs note what state the job was in and whether it has changed since.
 
 ### Fixed
+- **MS/TP**: when two devices started using a quiet trunk at the same moment, both could keep polling and never join. BACnetTools now backs off when it hears another device, as the standard requires.
 - **Page layout**: cards on Discover & Points, Capture Analyzer and Tools were squashed into small scrolling strips, and some (Siemens tools, capture compare) could hardly be seen.
 - Phones and tablets get a proper layout, with the session buttons still available.
 - Panels meant to be hidden were showing: the empty topology map, the bench controller note, and **Change job** before a job is open.
