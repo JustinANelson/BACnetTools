@@ -382,6 +382,10 @@ class Job:
         with self._open(write=True) as db:
             self._set(db, balance_setup=setup)
 
+    def save_box_columns(self, columns: dict[str, str]) -> None:
+        with self._open(write=True) as db:
+            self._set(db, box_columns=columns)
+
     def save_designs(self, designs: dict[str, dict]) -> None:
         """Set design airflows. Controllers that are not given keep theirs."""
         with self._open(write=True) as db:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 
 from .balance import (
     FORMULAS,
@@ -27,11 +28,16 @@ from .bip.client import (
     discover_with_meta,
     inspect_object,
     read_property,
+    read_property_multiple,
     snapshot_controller,
     walk_device,
     write_property,
 )
 from .bip.foreign import parse_bbmd
+from .boxes import COLUMNS as BOX_COLUMNS
+from .boxes import COMMANDS as BOX_COMMANDS
+from .boxes import box_rows, clean_columns
+from .boxes import guess_columns as guess_box_columns
 from .cxreport import (
     DETAILS,
     SECTIONS,
@@ -50,6 +56,7 @@ from .device import (
     PROP_MODEL_NAME,
     PROP_OBJECT_IDENTIFIER,
     PROP_PRESENT_VALUE,
+    PROP_STATUS_FLAGS,
     PROP_SYSTEM_STATUS,
     PROP_VENDOR_NAME,
 )
@@ -242,6 +249,14 @@ class JobApi:
         return units, cells([c for c in state["checklists"] if c["active"]], units, latest_marks(state["marks"]))
 
     @staticmethod
+    def _boxes(meta: dict, points: list[dict]) -> dict:
+        """The group control table: which point goes in each column on every box."""
+        columns = clean_columns(meta["box_columns"]) if "box_columns" in meta else guess_box_columns(points)
+        rows = [{"name": b["name"], "points": {r: {"id": p["id"], "units": p.get("units") or ""} for r, p in b["points"].items()}}
+                for b in box_rows(columns, points)]
+        return {"titles": BOX_COLUMNS, "commands": BOX_COMMANDS, "columns": columns, "rows": rows}
+
+    @staticmethod
     def _flows(state: dict, points: list[dict]) -> list[dict]:
         return flow_rows(list(controller_instances(points)), state["meta"].get("designs", {}), state["flows"])
 
@@ -277,6 +292,7 @@ class JobApi:
             "checklists": checklists, "checklist_starters": starter_checklists(), "mark_words": MARKS,
             "units": [{**u, "checklists": [c["id"] for c in checklists if applies(c, u)]} for u in units],
             "marks": latest_marks(state["marks"]), "device_notes": device_notes(units),
+            "boxes": self._boxes(state["meta"], points),
             "flows": flows, "designs": state["meta"].get("designs", {}),
             "balance_setup": clean_setup(state["meta"].get("balance_setup", {})),
             "balance_words": {"targets": TARGETS, "roles": ROLES, "formulas": FORMULAS},
@@ -327,6 +343,9 @@ class JobApi:
             "/api/job/balance/record": self._balance_record,
             "/api/job/group/start": self._group_start,
             "/api/job/group/stop": self._group_stop,
+            "/api/job/group/release": self._group_release,
+            "/api/job/group/columns": self._group_columns,
+            "/api/job/group/read": self._group_read,
             "/api/job/issue/save": self._issue_save,
             "/api/job/snapshot/start": self._snapshot_start,
             "/api/job/snapshot/stop": self._snapshot_stop,
@@ -914,10 +933,10 @@ class JobApi:
 
     def _no_group_running(self) -> None:
         if self.group.running():
-            raise ValueError("stop the group command first")
+            raise ValueError("release the group commands first")
 
     def _group_start(self, body: dict) -> dict:
-        """Hold the same point at one value on many controllers, until the time is up."""
+        """Hold the same point at one value on many controllers, until the time is up. Other points can be held too."""
         if self.mgr.read_only:
             raise PermissionError("server is in Read-Only Safe Mode")
         if self.runner.running() or self.snapshots.running():
@@ -936,12 +955,65 @@ class JobApi:
             targets.append({"point": found[hold["point"]], "where": bindings[name]})
         if not targets:
             raise ValueError("choose at least one controller")
-        self.group.start(job.path.stem, hold, targets)
+        self.group.command(job.path.stem, hold, targets)
         return self.group.status()
 
     def _group_stop(self, _body: dict) -> dict:
         self.group.stop(wait=0.5)
         return self.group.status()
+
+    def _group_release(self, body: dict) -> dict:
+        self.group.release(Job(body["job"]).path.stem, str(body.get("point") or ""), {str(c) for c in body["controllers"]})
+        return self.group.status()
+
+    @staticmethod
+    def _group_columns(body: dict) -> dict:
+        Job(body["job"]).save_box_columns(clean_columns(dict(body["columns"])))
+        return {}
+
+    def _group_read(self, body: dict) -> dict:
+        """Live values for some boxes. Boxes behind the same router are read in turn, so its trunk is not flooded."""
+        state = Job(body["job"]).load()
+        meta, points = state["meta"], [p for p in state["points"] if p.get("active", True)]
+        columns = clean_columns(meta["box_columns"]) if "box_columns" in meta else guess_box_columns(points)
+        wanted = {str(c) for c in body["controllers"]}
+        ids = controller_instances(points)
+        out: dict[str, dict] = {}
+        by_address: dict[tuple, list[tuple]] = {}
+        for b in box_rows(columns, points):
+            if b["name"] in wanted:
+                where = self._current_binding(meta, b["name"], ids[b["name"]])
+                if where is None:
+                    out[b["name"]] = {"error": "not found yet"}
+                else:
+                    by_address.setdefault((where["ip"], where["port"]), []).append((b, where))
+        if by_address:
+            with ThreadPoolExecutor(min(8, len(by_address))) as pool:
+                for part in pool.map(lambda boxes: [(b["name"], self._read_box(b["points"], where)) for b, where in boxes], by_address.values()):
+                    out.update(part)
+        return {"boxes": out}
+
+    def _read_box(self, points: dict[str, dict], where: dict) -> dict:
+        """The present value of each point on one box, in one request where the controller allows it."""
+        objects = {(TYPE_CODES[p["obj_type"]], p["instance"]): None for p in points.values()}
+        link = self._link(where)
+        try:
+            res = read_property_multiple(where["ip"], [(*o, [PROP_PRESENT_VALUE, PROP_STATUS_FLAGS]) for o in objects], timeout=2.0, **link)
+            if res.get("ok"):
+                for o in res.get("objects") or []:
+                    objects[(o["obj_type"], o["instance"])] = {p["property"]: p["value"] for p in o["properties"] if "value" in p}
+            else:  # no ReadPropertyMultiple, or the reply was too big
+                for o in objects:
+                    one = read_property(where["ip"], *o, PROP_PRESENT_VALUE, timeout=2.0, **link)
+                    objects[o] = {PROP_PRESENT_VALUE: one.get("value")} if one.get("ok") else None
+        except (TimeoutError, OSError):
+            return {"error": "did not answer"}
+        values = {}
+        for role, p in points.items():
+            got = objects[(TYPE_CODES[p["obj_type"]], p["instance"])] or {}
+            flags = got.get(PROP_STATUS_FLAGS)
+            values[role] = {"value": show_flow(clean_value(got.get(PROP_PRESENT_VALUE))), "fault": bool(isinstance(flags, list) and len(flags) > 1 and flags[1])}
+        return {"values": values}
 
     # Issues
 

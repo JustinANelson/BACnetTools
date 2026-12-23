@@ -418,3 +418,17 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 #box-list { max-height: 60vh; }
 @media (max-width: 900px) { #box-list { max-height: 30vh; } }
 @media (max-width: 600px) { .flow-entry { grid-template-columns: 1fr; } }
+
+/* Group control */
+@media (min-width: 901px) { .job-page .nav-btn { padding-inline: 7px; } }
+.box-table :is(th, td):nth-child(2) { position: sticky; left: 0; z-index: 2; background: var(--panel); }
+.group-bar-form { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: end; }
+.group-bar-form label { display: flex; flex-direction: column; gap: 4px; }
+.group-bar-form :is(input, select) { min-height: 40px; }
+.group-bar-form input { width: 110px; }
+.box-table td { vertical-align: top; }
+.box-table input[type=checkbox] { width: 18px; height: 18px; }
+.box-table .box-val { font-size: 15px; font-weight: 600; white-space: nowrap; }
+.box-table td.held { background: var(--accent-bg); }
+.box-table .muted { font-size: 12px; }
+@media (max-width: 900px) { .box-table td:not(:first-child) { min-width: 105px; } }

@@ -1,7 +1,7 @@
 "use strict";
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
 // closeout.js adds issues, snapshots, trends and the report. startup.js adds startup checklists and found controllers.
-// balance.js adds air balancing and group commands.
+// balance.js adds air balancing, and group.js adds group control.
 
 const $ = id => document.getElementById(id);
 const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
@@ -92,6 +92,7 @@ async function openJob(slug) {
   resetCloseout();
   resetStartup();
   resetBalance();
+  resetGroup();
   closePoint();
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
@@ -104,7 +105,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "startup", "checkout", "tests", "balance", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "startup", "checkout", "tests", "balance", "group", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -144,6 +145,7 @@ function render() {
   renderCloseout();
   renderStartup();
   renderBalance();
+  renderGroup();
   renderList();
   renderControllers();
 }

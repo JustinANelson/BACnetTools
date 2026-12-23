@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest import mock
 
-from bacnet_tools import balance, group_runner, job_api
+from bacnet_tools import balance, boxes, group_runner, job_api
 from bacnet_tools import device as dv
 from tests.test_job_checkout import HEAD, JobCase
 
@@ -144,6 +144,25 @@ class BalancingTests(BalancingCase):
         self.assertFalse(self.state(self.slug)["signoffs"][0]["current"])
 
 
+class BoxColumnTests(unittest.TestCase):
+    def points(self, *rows):
+        return [{"controller": c, "name": n, "obj_type": t, "instance": i} for i, (c, n, t) in enumerate(rows)]
+
+    def test_columns_are_guessed_from_common_names(self):
+        names = [("VAV-1 Damper Command", "AO"), ("VAV-1 Damper Position", "AI"), ("Airflow", "AI"), ("Airflow Setpoint", "AV"), ("ReheatValve", "AO"),
+                 ("Perimeter_Heating_Valve", "AO"), ("Discharge Air Temp", "AI"), ("Zone Temp", "AI"), ("Zone Temp Setpoint", "AV"), ("Damper Min", "AV")]
+        self.assertEqual(boxes.guess_columns(self.points(*(("VAV-1", n, t) for n, t in names))), {
+            "damper": "{controller} Damper Command", "position": "{controller} Damper Position", "flow": "Airflow", "reheat": "ReheatValve",
+            "perimeter": "Perimeter_Heating_Valve", "discharge": "Discharge Air Temp", "room": "Zone Temp"})
+        self.assertEqual(set(boxes.guess_columns(self.points(("A", "Fan", "BO"), ("A", "DMPR-POS", "AI"))).items()) - {("position", "DMPR-POS")},
+                         {(r, "") for r in boxes.COLUMNS if r != "position"})
+
+    def test_rows_leave_out_what_a_box_does_not_have(self):
+        points = self.points(("V1", "V1 Dmpr", "AO"), ("V1", "Flow", "AI"), ("V2", "Flow", "AI"), ("V3", "V3 Dmpr", "AI"), ("V4", "Other", "AI"))
+        rows = boxes.box_rows(boxes.clean_columns({"damper": "{controller} dmpr", "flow": "Flow"}), points)
+        self.assertEqual([(r["name"], sorted(r["points"])) for r in rows], [("V1", ["damper", "flow"]), ("V2", ["flow"])])  # V3's cannot be commanded
+
+
 class GroupCommandTests(BalancingCase):
     def start(self, **kw):
         return self.go("group/start", **{"point": "Flow SP", "value": 700, "minutes": 5, "controllers": ["V1", "V2"], **kw})
@@ -163,35 +182,65 @@ class GroupCommandTests(BalancingCase):
     def ended(self):
         return self.wait(lambda s: not s["running"])
 
-    def holding(self):
-        return self.wait(lambda s: s["phase"] == "holding")
+    def held(self, **want):
+        """Wait until exactly these controllers are held at these values."""
+        return self.wait(lambda s: not s["busy"] and {i["controller"]: i["value"] for i in s["items"]} == want)
+
+    def factor(self, name):
+        return self.devs[name].points[(2, 2)].resolve_value()
 
     def test_holds_every_box_then_releases_them(self):
         self.start()
-        s = self.holding()
-        self.assertEqual((s["held"], self.setpoint("V1"), self.setpoint("V2")), (["V1", "V2"], 700, 700))
-        self.assertGreater(s["left"], 200)
-        with self.assertRaisesRegex(ValueError, "already running"):
-            self.start()
-        with self.assertRaisesRegex(ValueError, "group command"):
-            self.go("snapshot/start", label="x", initials="JN", controllers=["V1"])
-        with self.assertRaisesRegex(ValueError, "group command"):
-            self.go("test/start", test=1, text=[], initials="JN", controllers=["V1"])
+        s = self.held(V1=700, V2=700)
+        self.assertEqual((self.setpoint("V1"), self.setpoint("V2"), s["problems"]), (700, 700, []))
+        self.assertGreater(s["items"][0]["left"], 200)
+        for path, body in (("snapshot/start", {"label": "x"}), ("test/start", {"test": 1, "text": []})):
+            with self.assertRaisesRegex(ValueError, "group command"):
+                self.go(path, initials="JN", controllers=["V1"], **body)
+        other = self.post("/api/jobs/create", name="Other")["job"]
+        with self.assertRaisesRegex(ValueError, "another job"):
+            self.api.group.command(other, {}, [])
         self.go("group/stop")
-        self.assertEqual(self.ended()["unreleased"], [])
+        self.assertEqual(self.ended()["problems"], [])
         self.assertEqual((self.setpoint("V1"), self.setpoint("V2"), self.mgr.ledger.active()), (300, 300, []))
 
-    def test_releases_when_the_time_is_up(self):
+    def test_changing_a_value_does_not_release_in_between(self):
+        self.start()
+        self.held(V1=700, V2=700)
+        sent = []
+        real = job_api.write_property
+        with mock.patch.object(job_api, "write_property", side_effect=lambda *a, **kw: sent.append(kw["value_type"]) or real(*a, **kw)):
+            self.start(value=400, controllers=["V1"])
+            self.held(V1=400, V2=700)
+        self.assertEqual((sent, self.setpoint("V1"), self.setpoint("V2")), (["real"], 400, 700))
+        self.go("group/release", point="Flow SP", controllers=["V2"])
+        self.held(V1=400)
+        self.assertEqual((self.setpoint("V1"), self.setpoint("V2")), (400, 300))
+
+    def test_several_points_are_held_together(self):
+        self.start()
+        self.start(point="{controller} K", value=2, controllers=["V1"])
+        self.wait(lambda s: len(s["items"]) == 3 and not s["busy"])
+        self.assertEqual((self.setpoint("V1"), self.factor("V1"), self.factor("V2")), (700, 2, 1.5))
+        self.go("group/release", point="Flow SP", controllers=["V1", "V2"])
+        self.wait(lambda s: len(s["items"]) == 1 and not s["busy"])
+        self.assertEqual((self.setpoint("V1"), self.factor("V1")), (300, 2))
+        self.go("group/release", controllers=["V1"])
+        self.ended()
+        self.assertEqual(self.factor("V1"), 1.5)
+
+    def test_each_command_is_released_when_its_time_is_up(self):
+        self.start(point="{controller} K", value=2, controllers=["V2"])
         with mock.patch.object(job_api, "clean_hold", return_value={"point": "Flow SP", "value": 700, "minutes": 0.002}):
             self.start()
-        s = self.ended()
-        self.assertEqual((s["held"], self.setpoint("V1"), self.mgr.ledger.active()), (["V1", "V2"], 300, []))
+        self.wait(lambda s: [i["point"] for i in s["items"]] == ["{controller} K"] and not s["busy"] and self.setpoint("V1") == 300)
+        self.assertEqual((self.setpoint("V2"), self.factor("V2")), (300, 2))
 
-    def test_existing_overrides_and_silent_boxes_are_left_alone(self):
+    def test_existing_overrides_are_left_alone(self):
         self.devs["V1"].points[(2, 1)].priority_array[7] = 555.0
         self.start()
-        s = self.holding()
-        self.assertEqual((s["held"], s["skipped"][0]["controller"]), (["V2"], "V1"))
+        s = self.held(V2=700)
+        self.assertEqual([p["controller"] for p in s["problems"]], ["V1"])
         self.go("group/stop")
         self.ended()
         self.assertEqual((self.setpoint("V1"), self.setpoint("V2")), (555, 300))
@@ -207,29 +256,33 @@ class GroupCommandTests(BalancingCase):
 
         with mock.patch.object(job_api, "write_property", side_effect=lose_reply):
             self.start(controllers=["V1"])
-            self.holding()
+            self.held(V1=700)
             self.assertEqual(self.setpoint("V1"), 700)
             self.go("group/stop")
-            s = self.ended()
-        self.assertEqual((s["unreleased"], self.setpoint("V1")), ([], 300))
+            self.ended()
+        self.assertEqual((self.setpoint("V1"), self.mgr.ledger.active()), (300, []))
 
     def test_a_failed_release_is_reported_and_stays_in_the_ledger(self):
         self.start(controllers=["V1"])
-        self.holding()
+        self.held(V1=700)
         with mock.patch.object(job_api, "write_property", return_value={"ok": False, "error": "busy"}):
             self.go("group/stop")
-            self.assertEqual(self.ended()["unreleased"], ["V1"])
+            self.assertEqual([(p["controller"], p["stuck"]) for p in self.ended()["problems"]], [("V1", True)])
         self.assertEqual(len(self.mgr.ledger.active()), 1)
 
+    def test_a_point_released_elsewhere_is_no_longer_held(self):
+        self.start()
+        self.held(V1=700, V2=700)
+        p = next(p for p in self.state(self.slug)["points"] if p["controller"] == "V1" and p["name"] == "Flow SP")
+        self.go("point/release", point=p["id"], address=p["address"])
+        self.held(V2=700)
+
     def test_closing_the_program_and_release_all_end_it(self):
-        self.start()
-        self.holding()
-        self.api.shutdown()
-        self.assertEqual((self.status()["running"], self.setpoint("V1")), (False, 300))
-        self.start()
-        self.holding()
-        self.mgr.release_overrides()
-        self.assertEqual((self.status()["running"], self.setpoint("V2")), (False, 300))
+        for end in (self.api.shutdown, self.mgr.release_overrides):
+            self.start()
+            self.held(V1=700, V2=700)
+            end()
+            self.assertEqual((self.status()["running"], self.setpoint("V1"), self.setpoint("V2")), (False, 300, 300))
 
     def test_bad_requests(self):
         for kw in ({"controllers": []}, {"controllers": ["V9"]}, {"point": "Flow"}, {"point": "Nope"}):
@@ -237,10 +290,26 @@ class GroupCommandTests(BalancingCase):
                 self.start(**kw)
         self.start(value=5000)  # outside the list's range, so no box is commanded
         s = self.ended()
-        self.assertEqual((s["held"], len(s["skipped"]), self.setpoint("V1")), ([], 2, 300))
+        self.assertEqual((s["items"], len(s["problems"]), self.setpoint("V1")), ([], 2, 300))
         self.mgr.read_only = True
         with self.assertRaises(PermissionError):
             self.start()
+
+    def test_reading_many_boxes(self):
+        self.go("group/columns", columns={"flow": "Flow", "damper": "Flow SP", "room": "Nope"})
+        table = self.state(self.slug)["boxes"]
+        self.assertEqual([(r["name"], sorted(r["points"])) for r in table["rows"]], [("V1", ["damper", "flow"]), ("V2", ["damper", "flow"])])
+        self.fakes["V2"].close()
+        with mock.patch.object(job_api, "read_property_multiple", side_effect=lambda *a, **kw: real(*a, **{**kw, "timeout": 0.2})):
+            got = self.go("group/read", controllers=["V1", "V2", "V9"])["boxes"]
+        self.assertEqual(got, {"V1": {"values": {"flow": {"value": 600, "fault": False}, "damper": {"value": 300, "fault": False}}},
+                               "V2": {"error": "did not answer"}})
+        # A controller without ReadPropertyMultiple is read one point at a time
+        with mock.patch.object(job_api, "read_property_multiple", return_value={"ok": False, "pdu": "Reject"}):
+            self.assertEqual(self.go("group/read", controllers=["V1"])["boxes"]["V1"]["values"]["flow"]["value"], 600)
+
+
+real = job_api.read_property_multiple
 
 
 if __name__ == "__main__":

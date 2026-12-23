@@ -231,7 +231,7 @@ class ArchitectureTests(unittest.TestCase):
     PURE = [
         "bacnet", "decode", "device", "html_report", "snapshot",
         "vendors", "ledger", "topology", "checklist", "pointlist", "functest", "issues", "trend", "cxreport",
-        "ede", "startup", "balance",
+        "ede", "startup", "balance", "boxes",
         "mstp/crc", "mstp/cobs", "mstp/frames", "mstp/framer", "mstp/mstp_node",
         "mstp/analysis", "mstp/compare", "mstp/report", "mstp/monitor",
         "mstp/sim", "mstp/scenarios",

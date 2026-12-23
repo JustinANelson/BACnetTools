@@ -26,7 +26,8 @@ try {
     <button type="button" class="nav-btn" data-tab="startup">Startup</button>
     <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
     <button type="button" class="nav-btn" data-tab="tests">Tests</button>
-    <button type="button" class="nav-btn" data-tab="balance">Balancing</button>
+    <button type="button" class="nav-btn" data-tab="balance">Air balancing</button>
+    <button type="button" class="nav-btn" data-tab="group">Group control</button>
     <button type="button" class="nav-btn" data-tab="issues" id="tab-issues-btn">Issues</button>
     <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
     <button type="button" class="nav-btn" data-tab="trends">Trends</button>
@@ -55,7 +56,7 @@ try {
 
 <div id="group-bar" class="override-bar run-bar" role="status" hidden>
   <span id="group-text"></span>
-  <button type="button" id="group-stop" class="btn-danger">Release now</button>
+  <button type="button" id="group-stop" class="btn-danger">Release them now</button>
 </div>
 </div>
 
@@ -148,22 +149,30 @@ try {
     </aside>
     <div class="stack-gap">
       <div class="card pad stack-gap" id="box-card"></div>
-      <form class="card pad stack-gap" id="group-form">
-        <h2>Group command</h2>
-        <p class="muted flat">Holds the same point at one value on many controllers, such as every damper open. It is released when the time is up, when you stop it, or when this program closes. Points that are already overridden are left alone.</p>
-        <div class="form-grid">
-          <label>Point <select id="group-point"></select></label>
-          <label>Value (for on and off, use 1 and 0) <input type="number" id="group-value" step="any"></label>
-          <label>Release after (minutes) <input type="number" id="group-minutes" min="1" max="480" value="30"></label>
-        </div>
-        <div class="check-list" id="group-ctrls"></div>
-        <div class="row-gap">
-          <button class="btn-primary big" id="group-go">Command group</button>
-          <button type="button" id="group-all">Select all</button>
-          <button type="button" id="group-none">Clear</button>
-        </div>
-        <div id="group-result" hidden></div>
-      </form>
+    </div>
+  </section>
+
+  <section id="tab-group" hidden>
+    <form class="card pad stack-gap" id="group-form">
+      <h2>Group control for air and water balancing</h2>
+      <p class="muted flat">Hold dampers and heating valves on the boxes selected below, and watch every box respond. Command a point again to change its value. Each one is released when its time is up, when you release it, or when this program closes. Points that someone else has overridden are left alone.</p>
+      <div class="group-bar-form">
+        <label>Point <select id="group-point"></select></label>
+        <div class="stack"><label for="group-value">Value</label><div class="row-gap"><input type="number" id="group-value" step="any"><span class="row-gap" id="group-quick"></span></div></div>
+        <label>Release after (minutes) <input type="number" id="group-minutes" min="1" max="480" value="60"></label>
+        <div class="row-gap"><button class="btn-primary big" id="group-go">Command</button><button type="button" class="big" id="group-release">Release</button></div>
+      </div>
+      <div id="group-result" hidden></div>
+    </form>
+    <div class="card">
+      <div class="card-head row-between">
+        <div class="row-gap"><input type="text" id="group-search" placeholder="Search boxes" aria-label="Search boxes"><span class="muted" id="group-count"></span></div>
+        <div class="row-gap"><span class="muted" id="group-time"></span><button type="button" id="group-columns">Choose points</button></div>
+      </div>
+      <div class="scroll"><table class="box-table">
+        <thead id="group-head"></thead>
+        <tbody id="group-rows"></tbody>
+      </table></div>
     </div>
   </section>
 
@@ -361,5 +370,6 @@ try {
 <script src="/closeout.js"></script>
 <script src="/startup.js"></script>
 <script src="/balance.js"></script>
+<script src="/group.js"></script>
 </body>
 </html>

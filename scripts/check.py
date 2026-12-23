@@ -33,6 +33,7 @@ def main() -> int:
         results.append(step("js-syntax (closeout)", ["node", "--check", "src/bacnet_tools/static/closeout.js"]))
         results.append(step("js-syntax (startup)", ["node", "--check", "src/bacnet_tools/static/startup.js"]))
         results.append(step("js-syntax (balance)", ["node", "--check", "src/bacnet_tools/static/balance.js"]))
+        results.append(step("js-syntax (group)", ["node", "--check", "src/bacnet_tools/static/group.js"]))
     else:
         print("\n== js-syntax: skipped (node not installed)")
     results.append(step("tests", [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests", "-t", "."]))

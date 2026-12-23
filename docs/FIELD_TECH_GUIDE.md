@@ -48,7 +48,15 @@ Loading applications, firmware and addresses still needs the vendor's tool.
 4. If the controller disagrees with the hood, a new flow factor is suggested. Change it in the vendor's tool, then measure again. BACnetTools never changes the factor.
 5. Choose **Release to automatic** when the box is done.
 
-**Group command** holds one point on many boxes, such as every damper open. Check that the fan and ductwork can take it first. It is released when the time is up, but only while the program is open and the computer is awake.
+**Controlling many boxes (air and water balancing):**
+
+1. Open **Group control**. Each row is a box with its damper, airflow, heating valves and temperatures, updated every few seconds. If a column shows the wrong point, use **Choose points**.
+2. Tick the boxes you want, or search by name first. Only ticked boxes that are showing are commanded.
+3. Pick the damper, reheat valve or perimeter heating valve, enter a value and a time, then **Command**. Check that the fan, ductwork and pump can take it first.
+4. Command the same point again to change its value. Command another point to hold both together.
+5. **Release** gives back the chosen point on the ticked boxes. **Release them now** gives back everything.
+
+Commands are released when their time is up, but only while the program is open and the computer is awake. Points someone else has overridden at priority 8 are left alone.
 
 **Finishing a job:**
 

@@ -1,19 +1,14 @@
 "use strict";
-// VAV air balancing and group commands. Loaded after startup.js. The sums are done by balance.py.
+// VAV air balancing. Loaded after startup.js. The sums are done by balance.py.
 
 let box = null; // name of the open box
 let boxView = null; // what is on screen for it; replaced when another box opens, so late replies are ignored
 let boxTimer = 0;
-let hold = {};
-let holdTimer = 0;
-const genericName = p => p.name.replace(p.controller, "{controller}");
 const flowsOf = name => job.flows.filter(f => f.controller === name);
 
 function resetBalance() {
   clearTimeout(boxTimer);
   box = boxView = null;
-  $("group-ctrls").replaceChildren();
-  $("group-point").replaceChildren();
 }
 
 function renderBalance() {
@@ -29,7 +24,6 @@ function renderBalance() {
   }));
   if (!names.length) $("box-list").append(el("p", { cls: "pad muted" }, "Add design airflows to list the boxes here."));
   renderBox();
-  renderGroupForm();
 }
 
 // --- One box ---
@@ -183,70 +177,3 @@ function editDesign(name) {
       await refresh();
     }), "btn-primary")]);
 }
-
-// --- Group commands ---
-function renderGroupForm() {
-  const names = pointNames(p => job.command_types.includes(p.obj_type));
-  const was = $("group-point").value;
-  $("group-point").replaceChildren(...names.map(([n, count]) => el("option", { value: n }, `${n} (${count})`)));
-  if (names.some(([n]) => n === was)) $("group-point").value = was;
-  renderGroupControllers();
-}
-function renderGroupControllers() {
-  const name = $("group-point").value;
-  const off = new Set([...$("group-ctrls").querySelectorAll("input:not(:checked)")].map(b => b.value));
-  const fits = job.controllers.filter(c => c.binding && job.points.some(p => p.controller === c.name && p.address && genericName(p) === name));
-  $("group-ctrls").replaceChildren(...fits.map(c => el("label", {}, el("input", { type: "checkbox", value: c.name, checked: !off.has(c.name) }), ` ${c.name}`)));
-  if (!fits.length) $("group-ctrls").append(el("span", { cls: "muted" }, "Find controllers on the network first."));
-  $("group-go").disabled = Boolean(hold.running) || !fits.length;
-}
-$("group-point").onchange = renderGroupControllers;
-const pickGroup = on => { for (const b of $("group-ctrls").querySelectorAll("input")) b.checked = on; };
-$("group-all").onclick = () => pickGroup(true);
-$("group-none").onclick = () => pickGroup(false);
-$("group-form").onsubmit = ev => {
-  ev.preventDefault();
-  busy($("group-go"), async () => {
-    const controllers = [...$("group-ctrls").querySelectorAll("input:checked")].map(b => b.value);
-    const point = $("group-point").value, value = $("group-value").value, minutes = $("group-minutes").value;
-    if (value === "") { $("group-value").focus(); throw new Error("Enter a value to send"); }
-    if (!controllers.length) throw new Error("Choose at least one controller");
-    if (!confirm(`Command ${point} to ${value} on ${controllers.length} controller(s) for ${minutes} minutes?\n\nMake sure the equipment can take it. For example, closing every damper while the fan runs can damage ductwork.`)) return;
-    showHold(await jobPost("group/start", { point, value, minutes, controllers }));
-  }).then(renderGroupControllers);
-};
-$("group-stop").onclick = ev => busy(ev.target, async () => { showHold(await post("/api/job/group/stop", {})); });
-
-async function pollHold() {
-  clearTimeout(holdTimer);
-  try { showHold(await getJson("/api/job/group/status")); }
-  catch { holdTimer = setTimeout(pollHold, 3000); }
-}
-function showHold(s) {
-  clearTimeout(holdTimer);
-  const was = hold;
-  hold = s;
-  $("group-bar").hidden = !s.running;
-  if (s.running) {
-    const left = s.left > 90 ? `${Math.ceil(s.left / 60)} min` : `${s.left} s`;
-    $("group-text").textContent = s.phase === "releasing" || s.stopping ? `Releasing ${s.point}...`
-      : s.phase === "holding" ? `${s.point} held at ${s.value} on ${s.held.length} controller(s), released in ${left}`
-        : `Commanding ${s.point}: ${s.held.length + s.skipped.length} of ${s.total}`;
-    $("group-stop").disabled = s.stopping || s.phase === "releasing";
-    holdTimer = setTimeout(pollHold, 1000);
-  }
-  const here = job && s.job === job.job;
-  $("group-result").hidden = !here || !(s.skipped?.length || s.unreleased?.length);
-  if (here) {
-    $("group-result").className = `note ${s.unreleased.length ? "bad" : "warn"}`;
-    $("group-result").replaceChildren(el("ul", {},
-      ...s.unreleased.map(n => el("li", {}, `${n}: could not be released. Use Release all, or check the controller`)),
-      ...s.skipped.map(x => el("li", {}, `${x.controller}: ${x.detail}`))));
-  }
-  if (was.running !== s.running || was.phase !== s.phase) {
-    refreshOverrides();
-    if (job) renderGroupControllers();
-    if (was.running && !s.running) toast(s.unreleased.length ? `${s.unreleased.length} could not be released` : `Group command ended. ${s.held.length} released`, s.unreleased.length ? "err" : "ok");
-  }
-}
-document.addEventListener("visibilitychange", () => { if (!document.hidden) pollHold(); });

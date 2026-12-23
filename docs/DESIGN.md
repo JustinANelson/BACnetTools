@@ -20,6 +20,7 @@ analysis, client, and virtual-device tooling suite.
 - **Closeout (startup and Cx phase 3)**: issues raised and closed by results, before/after snapshots, trends, and a printable commissioning report with sign-off.
 - **Vendor handoff (roadmap phase 4)**: EDE import, points lists read from live controllers, startup checklists for every unit, and a model and firmware inventory.
 - **Air balancing (roadmap phase 5)**: design airflows, measured results with a flow factor suggestion, a balancing report, and timed group commands that are always released.
+- **Group control**: live table of dampers, airflow, heating valves and temperatures on every box, with several timed commands held together.
 
 ## Planned
 See [ROADMAP.md](ROADMAP.md) for the next phases and how they compare with OEM and commissioning tools.

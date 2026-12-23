@@ -360,6 +360,8 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "closeout.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/balance.js":
                 self._send(200, (STATIC / "balance.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/group.js":
+                self._send(200, (STATIC / "group.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/startup.js":
                 self._send(200, (STATIC / "startup.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path.startswith("/api/job"):

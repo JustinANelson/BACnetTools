@@ -35,7 +35,8 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 - **Phase 4, vendor handoff and startup (done)**: import EDE files; read a list from live controllers; startup checklists for every
   unit, including equipment with no BACnet points; model and firmware inventory that points out odd ones.
 - **Phase 5, balancing (done)**: design and measured airflow at minimum and maximum, the correction for the flow factor, a balancing
-  report, and group commands that are always released.
+  report, and group commands that are always released. Group control also covers heating valves and temperatures for water
+  balancing.
 - **Phase 6, teams**: photos and files, merging job files from several techs, and a protected way to use the pages from a
   phone or tablet on site.
 - **Phase 7, tuning and settings**: applying setpoints and offsets from a list with a preview, loop response, and time,
