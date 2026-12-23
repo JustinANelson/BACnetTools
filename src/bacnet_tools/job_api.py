@@ -10,6 +10,19 @@ from .bip.bvlc import DEFAULT_BIP_PORT
 from .bip.client import discover_with_meta, inspect_object, read_property, walk_device, write_property
 from .bip.foreign import parse_bbmd
 from .device import OBJ_DEVICE, PROP_OBJECT_IDENTIFIER, PROP_PRESENT_VALUE
+from .functest import (
+    ACTIONS,
+    CHECKS,
+    basis,
+    clean_test,
+    describe_step,
+    resolve,
+    run_status,
+    runs_csv,
+    starter_tests,
+    tests_csv,
+)
+from .functest_runner import TestRunner
 from .job_store import Job, JobError, create_job, list_jobs
 from .ledger import slot_key
 from .pointlist import (
@@ -54,6 +67,12 @@ def _ledger_dadr(dadr_hex: str) -> str:
 class JobApi:
     def __init__(self, mgr) -> None:
         self.mgr = mgr
+        self.runner = TestRunner(self)
+
+    def close(self) -> None:
+        """Stop a running test and wait while it releases its points."""
+        if self.runner.running():
+            self.runner.stop(wait=30)
 
     # --- GET ---
 
@@ -63,10 +82,17 @@ class JobApi:
             return {"jobs": list_jobs()}, None
         if path == "/api/job/template.csv":
             return template_csv(), "points-template.csv"
+        if path == "/api/job/test/status":
+            return self.runner.status(), None
         job = Job(q.get("job", [""])[0])
         if path == "/api/job":
             return self.state(job), None
         state = job.load()
+        if path == "/api/job/test/run":
+            run = next((r for r in state["runs"] if str(r["id"]) == q.get("run", [""])[0]), None)
+            if run is None:
+                raise JobError("run not found")
+            return {"run": run}, None
         points = self._with_status(state)
         slug = job.path.stem
         if path == "/api/job/points.csv":
@@ -75,7 +101,39 @@ class JobApi:
             return results_csv(points, state["results"]), f"{slug}-results.csv"
         if path == "/api/job/history.csv":
             return history_csv(state["results"]), f"{slug}-history.csv"
+        if path == "/api/job/tests.csv":
+            return tests_csv([
+                {"test": t["name"], "controller": c["name"], "status": c["status"], **(c["last"] or {})}
+                for t in self._tests(state, points) for c in t["controllers"] if c["last"] or not c["problems"]
+            ]), f"{slug}-tests.csv"
+        if path == "/api/job/runs.csv":
+            return runs_csv(state["runs"]), f"{slug}-test-history.csv"
         raise LookupError(path)
+
+    @staticmethod
+    def _tests(state: dict, points: list[dict]) -> list[dict]:
+        """Every test with its status on each controller."""
+        by_controller: dict[str, list[dict]] = {}
+        for p in points:
+            by_controller.setdefault(p["controller"], []).append(p)
+        last = {(r["test_id"], r["controller"]): r for r in state["runs"]}
+        out = []
+        for t in state["tests"]:
+            if not t.get("active", True):
+                continue
+            rows = []
+            for name, own in by_controller.items():
+                found, problems = resolve(t, name, own)
+                run = last.get((t["id"], name))
+                rows.append({
+                    "name": name, "problems": problems, "status": run_status(run, basis(t, found)),
+                    "last": {k: run[k] for k in ("id", "outcome", "initials", "ts", "detail")} if run else None,
+                })
+            out.append({
+                **{k: t[k] for k in ("id", "name", "purpose", "keep_going", "steps")},
+                "text": [describe_step(s) for s in t["steps"]], "controllers": rows,
+            })
+        return out
 
     @staticmethod
     def _with_status(state: dict) -> list[dict]:
@@ -97,6 +155,8 @@ class JobApi:
             "revision": state["meta"]["revision"], "points": points, "controllers": controllers,
             "progress": progress(points), "command_types": sorted(COMMAND_TYPES),
             "revisions": [{**r, "changes": r["changes"][:200]} for r in state["revisions"][:20]],
+            "tests": self._tests(state, points), "test_starters": starter_tests(),
+            "test_actions": ACTIONS, "test_checks": {k: {"title": title, "values": n} for k, (title, n) in CHECKS.items()},
         }
 
     @staticmethod
@@ -122,6 +182,12 @@ class JobApi:
             "/api/job/point/command": self._command,
             "/api/job/point/release": self._release,
             "/api/job/result": self._result,
+            "/api/job/test/save": self._test_save,
+            "/api/job/test/remove": self._test_remove,
+            "/api/job/test/copy": self._test_copy,
+            "/api/job/test/start": self._test_start,
+            "/api/job/test/stop": self._test_stop,
+            "/api/job/test/answer": self._test_answer,
         }.get(path)
         if handler is None:
             raise LookupError(path)
@@ -335,7 +401,7 @@ class JobApi:
             raise JobError(f"{point['name']} is now {format_address(point)}, so check it again")
         return point, self._where(job, point["controller"])
 
-    def _inspect(self, point: dict, where: dict) -> dict:
+    def inspect_point(self, point: dict, where: dict) -> dict:
         obj = inspect_object(where["ip"], TYPE_CODES[point["obj_type"]], point["instance"], **self._link(where))
         if obj["present_value"] is None:
             raise ValueError(f"no value from {format_address(point)} on {point['controller']}")
@@ -346,7 +412,7 @@ class JobApi:
 
     def _read(self, body: dict) -> dict:
         point, where = self._target(body)
-        obj = self._inspect(point, where)
+        obj = self.inspect_point(point, where)
         return {"object": obj, "check": check_reading(point, obj["present_value"], body.get("measured"))}
 
     @staticmethod
@@ -362,6 +428,9 @@ class JobApi:
         fields = ("transport", "target", "port", "dnet", "dadr", "link", "obj_type", "instance", "prop_id", "priority")
         return next((e for e in self.mgr.ledger.active() if slot_key(**{f: e[f] for f in fields}) == key), None)
 
+    def has_override(self, point: dict, where: dict) -> bool:
+        return self._our_override(point, where) is not None
+
     def _verify_identity(self, point: dict, where: dict) -> None:
         """Addresses move between devices, so check who answers before writing to it."""
         inst = where["device_instance"]
@@ -370,12 +439,18 @@ class JobApi:
             raise ValueError(f"{where['ip']} is no longer device {inst}. Find {point['controller']} on the network again")
 
     def _command(self, body: dict) -> dict:
-        if self.mgr.read_only:
+        if self.mgr.read_only:  # say so before looking anything up
             raise PermissionError("server is in Read-Only Safe Mode")
         point, where = self._target(body)
+        return self.command_point(point, where, body["value"], confirm=bool(body.get("confirm")))
+
+    def command_point(self, point: dict, where: dict, value: object, *, confirm: bool = False) -> dict:
+        """Every Point Checkout command goes through here, so tests get the same guards as the buttons."""
+        if self.mgr.read_only:
+            raise PermissionError("server is in Read-Only Safe Mode")
         if point["obj_type"] not in COMMAND_TYPES:
             raise ValueError(f"{point['obj_type']} points cannot be commanded")
-        value = float(body["value"])
+        value = float(value)
         if point["obj_type"] in ("AO", "AV"):
             lo, hi = point.get("min"), point.get("max")
             if not abs(value) < 1e30:
@@ -388,12 +463,12 @@ class JobApi:
                 raise ValueError("choose one of the point's states")
             value, vtype = int(value), "enum" if point["obj_type"] in ("BO", "BV") else "unsigned"
         self._verify_identity(point, where)
-        before = self._inspect(point, where)
+        before = self.inspect_point(point, where)
         if before["priority_array"] is None:
             raise ValueError(
                 f"{point['name']} has no priority array, so a command could not be released. "
                 "Change it from Discover & Points if you need to")
-        if before["priority_8"] is not None and not before["ours"] and not body.get("confirm"):
+        if before["priority_8"] is not None and not before["ours"] and not confirm:
             raise NeedsConfirm(
                 f"Someone else has already overridden {point['name']} to {before['priority_8']} at priority 8. "
                 "Commanding it replaces that, and releasing it will not bring it back.")
@@ -407,7 +482,7 @@ class JobApi:
         )
         if not res.get("ok"):
             raise ValueError(f"{point['controller']} refused the command: {res.get('error')}")
-        after = self._inspect(point, where)
+        after = self.inspect_point(point, where)
         warning = ""
         if after["active_priority"] is not None and after["active_priority"] < PRIORITY:
             warning = f"The command is not in control: priority {after['active_priority']} is overriding it."
@@ -417,8 +492,11 @@ class JobApi:
         if self.mgr.read_only_locked:
             raise PermissionError("server is locked in Read-Only Safe Mode")
         point, where = self._target(body)
+        return self.release_point(point, where, confirm=bool(body.get("confirm")))
+
+    def release_point(self, point: dict, where: dict, *, confirm: bool = False) -> dict:
         self._verify_identity(point, where)
-        if self._our_override(point, where) is None and not body.get("confirm"):
+        if self._our_override(point, where) is None and not confirm:
             raise NeedsConfirm(f"BACnetTools did not make the priority 8 override on {point['name']}. Release it anyway?")
         slot = self._slot(point, where)
         res = write_property(
@@ -426,7 +504,7 @@ class JobApi:
         )
         if not res.get("ok"):
             raise ValueError(f"{point['controller']} refused the release: {res.get('error')}")
-        obj = self._inspect(point, where)
+        obj = self.inspect_point(point, where)
         if obj["priority_array"] is None or obj["priority_8"] is not None:
             raise ValueError(f"{point['name']} still shows a priority 8 override after the release")
         self.mgr.ledger.release_slot(**slot)
@@ -450,3 +528,69 @@ class JobApi:
         }, address=str(body.get("address") or ""))
         return {"result": saved}
 
+    # Functional tests
+
+    @staticmethod
+    def _test_save(body: dict) -> dict:
+        test_id = body.get("id")
+        return {"id": Job(body["job"]).save_test(clean_test(body["test"]), int(test_id) if test_id is not None else None)}
+
+    @staticmethod
+    def _test_remove(body: dict) -> dict:
+        Job(body["job"]).remove_test(int(body["id"]))
+        return {}
+
+    @staticmethod
+    def _test_copy(body: dict) -> dict:
+        """Copy tests from another job. One whose name is already used here is left alone."""
+        job, source = Job(body["job"]), Job(body["source"])
+        have = {t["name"].casefold() for t in job.load()["tests"] if t.get("active", True)}
+        copied, skipped = [], []
+        for t in source.load()["tests"]:
+            if not t.get("active", True):
+                continue
+            if t["name"].casefold() in have:
+                skipped.append(t["name"])
+            else:
+                job.save_test(clean_test(t))
+                copied.append(t["name"])
+        return {"copied": copied, "skipped": skipped}
+
+    def _test_start(self, body: dict) -> dict:
+        initials = " ".join(str(body.get("initials") or "").split())
+        if not initials:
+            raise ValueError("enter your initials")
+        job = Job(body["job"])
+        state = self.state(job)
+        test = next((t for t in state["tests"] if t["id"] == int(body["test"])), None)
+        if test is None:
+            raise JobError("that test is no longer in the job")
+        if body["text"] != test["text"]:  # the tech agreed to the steps they were shown
+            raise JobError("this test was changed in another window, so look at it again")
+        if self.mgr.read_only and any(s["action"] == "set" for s in test["steps"]):
+            raise PermissionError("server is in Read-Only Safe Mode, and this test commands points")
+        problems = {c["name"]: c["problems"] for c in test["controllers"]}
+        bindings = {c["name"]: c["binding"] for c in state["controllers"]}
+        targets = []
+        for name in dict.fromkeys(str(c) for c in body["controllers"]):
+            if name not in problems:
+                raise JobError(f"{name} is not in the points list")
+            if problems[name]:
+                raise ValueError(f"{name}: {problems[name][0]}")
+            if bindings[name] is None:
+                raise ValueError(f"{name} has not been found on the network yet")
+            targets.append({
+                "controller": name, "where": bindings[name], "points": [p for p in state["points"] if p["controller"] == name],
+            })
+        if not targets:
+            raise ValueError("choose at least one controller")
+        self.runner.start(job, test, targets, initials)
+        return self.runner.status()
+
+    def _test_stop(self, _body: dict) -> dict:
+        self.runner.stop()
+        return self.runner.status()
+
+    def _test_answer(self, body: dict) -> dict:
+        self.runner.answer(int(body["ask"]), bool(body["ok"]), " ".join(str(body.get("note") or "").split())[:500])
+        return {}

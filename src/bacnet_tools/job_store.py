@@ -24,6 +24,11 @@ CREATE TABLE points (id TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NU
 CREATE TABLE results (id INTEGER PRIMARY KEY AUTOINCREMENT, point_id TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE revisions (rev INTEGER PRIMARY KEY, data TEXT NOT NULL);
 """
+# Added after 0.5. Older versions ignore these tables, so FORMAT_VERSION stays the same.
+_TEST_TABLES = (
+    "CREATE TABLE IF NOT EXISTS tests (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, test_id INTEGER NOT NULL, data TEXT NOT NULL)",
+)
 
 
 class JobError(ValueError):
@@ -88,6 +93,9 @@ class Job:
                     newer = "was made by a newer version of BACnetTools" if version > FORMAT_VERSION else "is not a job file"
                     raise JobError(f"{self.path.name} {newer}")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                if write:
+                    for statement in _TEST_TABLES:
+                        db.execute(statement)
                 yield db
                 if write:
                     db.execute("COMMIT")
@@ -113,16 +121,24 @@ class Job:
         rows = db.execute("SELECT id, point_id, data FROM results ORDER BY id")
         return [{**json.loads(data), "id": i, "point_id": pid} for i, pid, data in rows]
 
+    @staticmethod
+    def _rows(db, table: str) -> list[dict]:
+        """Tests or runs, oldest first. A job made in 0.5 has neither table until it is next written."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+            return []
+        return [{**json.loads(data), "id": i} for i, data in db.execute(f"SELECT id, data FROM {table} ORDER BY id")]
+
     def info(self) -> dict:
         with self._open() as db:
             return self._meta(db)
 
     def load(self) -> dict:
-        """Everything in the job: `meta`, `points` (removed ones too), `results` and `revisions`."""
+        """Everything in the job: `meta`, `points` and `tests` (removed ones too), `results`, `revisions` and `runs`."""
         with self._open() as db:
             return {
                 "meta": self._meta(db), "points": self._points(db), "results": self._results(db),
                 "revisions": [json.loads(r[0]) for r in db.execute("SELECT data FROM revisions ORDER BY rev DESC")],
+                "tests": self._rows(db, "tests"), "runs": self._rows(db, "runs"),
             }
 
     def plan(self, make_plan: Callable[[list[dict], set[str]], dict]) -> dict:
@@ -195,3 +211,29 @@ class Job:
             if point.get("retest"):
                 db.execute("UPDATE points SET data = ? WHERE id = ?", (json.dumps({**point, "retest": ""}), point_id))
             return {**saved, "id": cur.lastrowid, "point_id": point_id}
+
+    def save_test(self, test: dict, test_id: int | None = None) -> int:
+        """Add a test, or change one. Names are unique, because results are reported by test name."""
+        with self._open(write=True) as db:
+            current = [t for t in self._rows(db, "tests") if t.get("active", True)]
+            if test_id is not None and not any(t["id"] == test_id for t in current):
+                raise JobError("that test is no longer in the job")
+            if any(t["name"].casefold() == test["name"].casefold() and t["id"] != test_id for t in current):
+                raise JobError(f"there is already a test named {test['name']}")
+            data = json.dumps({**test, "active": True})
+            if test_id is None:
+                return int(db.execute("INSERT INTO tests (data) VALUES (?)", (data,)).lastrowid)
+            db.execute("UPDATE tests SET data = ? WHERE id = ?", (data, test_id))
+            return test_id
+
+    def remove_test(self, test_id: int) -> None:
+        """Take a test off the job. Its runs stay in the file."""
+        with self._open(write=True) as db:
+            test = next((t for t in self._rows(db, "tests") if t["id"] == test_id and t.get("active", True)), None)
+            if test is None:
+                raise JobError("that test is no longer in the job")
+            db.execute("UPDATE tests SET data = ? WHERE id = ?", (json.dumps({**test, "active": False}), test_id))
+
+    def add_run(self, run: dict) -> int:
+        with self._open(write=True) as db:
+            return int(db.execute("INSERT INTO runs (test_id, data) VALUES (?, ?)", (run["test_id"], json.dumps(run))).lastrowid)

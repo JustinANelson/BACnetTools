@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Functional tests** (**Tests** in Point Checkout): build a test from steps that command points, wait, check readings and ask you questions. Tests use point names, so one test runs on every controller that has those points, on one or on many in turn. Edit, duplicate, or copy them from another job; two examples are included.
+- Every point a test commands is released when it ends, fails, is stopped, or the program closes normally. A test does not start if a point it commands is already overridden at priority 8.
+- Test results are kept in the job file with every step, and show **Retest** after the steps, addresses or units change. CSV exports for current results and full history.
+
+### Fixed
+- **Page layout**: cards on Discover & Points, Capture Analyzer and Tools were squashed into small scrolling strips, and some (Siemens tools, capture compare) could hardly be seen.
+- Phones and tablets get a proper layout, with the session buttons still available.
+- Panels meant to be hidden were showing: the empty topology map, the bench controller note, and **Change job** before a job is open.
+- Button text is readable in dark mode, long findings wrap, and the session dialog shows only the settings its mode uses.
+- **Live Traffic**: frames were listed again each time the stream reconnected, **Hide token / PFM** did not hide them, and switching sessions could leave the list empty.
+- Capture compare showed units in the Delta column for MS/TP, and values in the wrong columns for BACnet/IP.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

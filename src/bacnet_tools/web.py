@@ -133,6 +133,7 @@ class WorkbenchManager:
         self.token = secrets.token_urlsafe(32)
         self.read_only = bool(read_only)
         self.read_only_locked = bool(read_only)
+        self.jobs = JobApi(self)
 
     def track_write(self, *, value, value_type=None, old_value=None, confirmed: bool = True, **slot) -> None:
         """Reflect a write in the ledger: a new override, or the release of an existing one."""
@@ -162,6 +163,7 @@ class WorkbenchManager:
         Entries from earlier sessions need explicit ids, because the same address may
         be a different controller if this computer has moved to another site.
         """
+        self.jobs.close()  # a running test would command its points again
         entries = self.ledger.active()
         if ids is None:
             chosen = [e for e in entries if e["this_session"]]
@@ -269,7 +271,7 @@ class WorkbenchManager:
 
 def make_handler(session_or_mgr):
     mgr = session_or_mgr if isinstance(session_or_mgr, WorkbenchManager) else WorkbenchManager(session_or_mgr)
-    jobs = JobApi(mgr)
+    jobs = mgr.jobs
 
     def _track_wpm(body: dict, writes: list[tuple], port: int, dnet: int | None, res: dict | None) -> None:
         for (ot, inst, prop, val, vtype, prio), confirmed in applied_writes(writes, res):
@@ -991,6 +993,16 @@ def make_handler(session_or_mgr):
     return Handler
 
 
+class WorkbenchServer(ThreadingHTTPServer):
+    daemon_threads = True
+    workbench_mgr: WorkbenchManager | None = None  # not set yet if the port could not be opened
+
+    def server_close(self) -> None:
+        if self.workbench_mgr is not None:
+            self.workbench_mgr.jobs.close()  # releases whatever a running test has commanded
+        super().server_close()
+
+
 def make_server(
     session, host: str = "127.0.0.1", port: int = 8765, *, read_only: bool = False, ledger: OverrideLedger | None = None
 ) -> ThreadingHTTPServer:
@@ -998,8 +1010,7 @@ def make_server(
         mgr = session
     else:
         mgr = WorkbenchManager(session, read_only=read_only, ledger=ledger)
-    srv = ThreadingHTTPServer((host, port), make_handler(mgr))
-    srv.daemon_threads = True
-    srv.workbench_mgr = mgr  # type: ignore[attr-defined]
+    srv = WorkbenchServer((host, port), make_handler(mgr))
+    srv.workbench_mgr = mgr
     srv.bound_host = host  # type: ignore[attr-defined]
     return srv

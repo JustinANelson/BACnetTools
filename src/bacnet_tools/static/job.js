@@ -2,8 +2,8 @@
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
 
 const $ = id => document.getElementById(id);
-const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest" };
-const STATUS_PILL = { untested: "info", pass: "ok", fail: "critical", na: "info", retest: "warn" };
+const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
+const STATUS_PILL = { untested: "info", pass: "ok", fail: "critical", na: "info", retest: "warn", stopped: "warn", error: "critical" };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -81,10 +81,12 @@ async function openJob(slug) {
   await reload(slug);
   history.replaceState(null, "", `/job?job=${encodeURIComponent(slug)}`);
   $("tabs").hidden = $("change-job").hidden = false;
-  for (const [id, path] of [["dl-results", "results"], ["dl-history", "history"], ["dl-points", "points"]]) {
+  for (const [id, path] of [["dl-results", "results"], ["dl-history", "history"], ["dl-points", "points"], ["dl-tests", "tests"], ["dl-runs", "runs"]]) {
     $(id).href = `/api/job/${path}.csv?job=${encodeURIComponent(slug)}`;
   }
   ctrl = null;
+  testId = draft = null;
+  picked.clear();
   closePoint();
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
@@ -97,7 +99,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "checkout", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "checkout", "tests", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -133,6 +135,7 @@ function render() {
     el("span", { cls: "muted" }, [c.binding ? "" : "not found yet", p.fail ? `${p.fail} failed` : "", p.retest ? `${p.retest} retest` : ""].filter(Boolean).join(", ")));
   }));
   renderPoints();
+  renderTests();
   renderList();
   renderControllers();
 }
@@ -175,7 +178,7 @@ function openPoint(p) {
     state: el("div", { cls: "muted" }),
     check: el("div", { role: "status" }),
     measured: el("input", { type: "number", step: "any", inputMode: "decimal" }),
-    commands: el("div", { cls: "cmd-grid" }),
+    commands: el("div", { cls: "stack-gap" }),
     release: button("Release", () => release(me), "big"),
     note: el("textarea", { rows: 2, maxLength: 1000 }),
   };
@@ -226,7 +229,7 @@ function buildCommands(me, obj) {
   if (!job.command_types.includes(p.obj_type)) return;
   const send = (label, value) => button(label, ev => busy(ev.target, () => command(me, value)), "big");
   const prop = id => obj.properties.find(x => x.id === id)?.value;
-  let items;
+  let items, other = null;
   if (["BO", "BV"].includes(p.obj_type)) {
     items = [send(prop(46) || "Off", 0), send(prop(4) || "On", 1)]; // inactive-text, active-text
   } else if (["MSO", "MSV"].includes(p.obj_type)) {
@@ -238,12 +241,12 @@ function buildCommands(me, obj) {
   }
   if (!["BO", "BV"].includes(p.obj_type)) {
     const inp = el("input", { type: "number", step: "any", ariaLabel: "Other value", placeholder: "Other" });
-    items.push(inp, button("Send", ev => busy(ev.target, async () => {
+    other = el("div", { cls: "cmd-other" }, inp, button("Send", ev => busy(ev.target, async () => {
       if (inp.value === "") throw new Error("Enter a value to send");
       await command(me, Number(inp.value));
     }), "big"));
   }
-  me.ui.commands.replaceChildren(...items);
+  me.ui.commands.replaceChildren(...[items.length ? el("div", { cls: "cmd-grid" }, ...items) : null, other].filter(Boolean));
 }
 
 const target = me => ({ point: me.point.id, address: me.point.address });
@@ -342,7 +345,9 @@ async function refreshOverrides() {
     const r = await getJson("/api/ledger");
     overrides = r.active;
     $("override-bar").hidden = !overrides.length;
-    $("override-text").textContent = `${overrides.length} point(s) still overridden by BACnetTools`;
+    // Commanding a point twice makes two ledger entries for one override
+    const points = new Set(overrides.map(e => [e.transport, e.link, e.target, e.port, e.dnet, e.dadr, e.type_name, e.instance].join("|"))).size;
+    $("override-text").textContent = `${points} point${points === 1 ? "" : "s"} still overridden by BACnetTools`;
   } catch { /* the next refresh tries again */ }
 }
 $("release-all").onclick = ev => busy(ev.target, async () => {
@@ -350,6 +355,7 @@ $("release-all").onclick = ev => busy(ev.target, async () => {
   const list = overrides.map(e => `${e.target} ${e.type_name},${e.instance} = ${e.new_value}${e.this_session ? "" : "  (earlier session)"}`);
   const old = overrides.some(e => !e.this_session) ? "\n\nSome are from an earlier session. Make sure this computer is at the same site." : "";
   if (!overrides.length || !confirm(`Release ${list.length} override(s)?\n\n${list.slice(0, 15).join("\n")}${list.length > 15 ? `\n...and ${list.length - 15} more` : ""}${old}`)) return;
+  if (run.running) toast("Stopping the test first...");
   const r = await post("/api/ledger/release-all", { ids: overrides.map(e => e.id) });
   if (r.failed.length) toast(`${r.failed.length} could not be released: ${r.failed[0].error}`, "err");
   else toast(`Released ${r.released.length}`, "ok");
@@ -451,9 +457,9 @@ async function preview(options) {
 }
 
 // --- Dialogs ---
-function openDialog(title, body, actions) {
+function openDialog(title, body, actions, cancel = "Cancel") {
   $("dlg-form").replaceChildren(el("h2", {}, title), ...body,
-    el("div", { cls: "dlg-actions" }, button("Cancel", () => $("dlg").close()), ...actions));
+    el("div", { cls: "dlg-actions" }, button(cancel, () => $("dlg").close()), ...actions));
   $("dlg-form").onsubmit = ev => { ev.preventDefault(); $("dlg-form").querySelector(".btn-primary")?.click(); };
   $("dlg").showModal();
 }
@@ -505,7 +511,7 @@ function renderControllers() {
   $("ctrl-rows").replaceChildren(...job.controllers.map(c => el("tr", {},
     el("td", {}, el("b", {}, c.name)), el("td", {}, String(c.device_instance ?? c.binding?.device_instance ?? "")),
     el("td", {}, c.binding ? where(c.binding) : el("span", { cls: "pill warn" }, "not found yet")),
-    el("td", { cls: "row-gap" }, button(c.binding ? "Change" : "Link by hand", () => linkController(c)),
+    el("td", { cls: "actions-cell" }, button(c.binding ? "Change" : "Link by hand", () => linkController(c)),
       c.binding && button("Compare with list", ev => busy(ev.target, () => compareController(c.name)))))));
 }
 $("find-form").onsubmit = ev => {
@@ -565,10 +571,238 @@ async function compareController(name) {
   box.scrollIntoView({ block: "nearest" });
 }
 
+// --- Functional tests ---
+let testId = null;   // the test on screen
+let draft = null;    // the test being edited; numbers stay as typed until it is saved
+let picked = new Set();
+let run = { running: false };
+let runTimer = 0;
+
+const currentTest = () => job.tests.find(t => t.id === testId);
+const applies = t => t.controllers.filter(c => !c.problems.length || c.last);
+
+function renderTests() {
+  if (!currentTest() && !draft) testId = job.tests[0]?.id ?? null;
+  $("test-list").replaceChildren(...job.tests.map(t => {
+    const rows = applies(t), count = s => rows.filter(c => c.status === s).length;
+    const bad = count("fail") + count("error");
+    return el("button", {
+      type: "button", cls: `ctrl-item${t.id === testId ? " active" : ""}`,
+      onclick: () => { if (draft && !confirm("Leave without saving this test?")) return; draft = null; testId = t.id; picked.clear(); renderTests(); },
+    },
+    el("span", { cls: "row-between" }, el("b", {}, t.name), el("span", {}, `${count("pass")}/${rows.length}`)),
+    el("progress", { max: Math.max(1, rows.length), value: count("pass"), ariaLabel: `${t.name} progress` }),
+    el("span", { cls: "muted" }, [bad ? `${bad} failed` : "", count("retest") ? `${count("retest")} retest` : ""].filter(Boolean).join(", ")));
+  }));
+  if (!job.tests.length) $("test-list").append(el("p", { cls: "pad muted" }, "No tests yet."));
+  if (!draft) renderTestCard();
+}
+
+function renderTestCard() {
+  const t = currentTest();
+  if (!t) {
+    $("test-card").replaceChildren(
+      el("h2", {}, "Test how the equipment works"),
+      el("p", { cls: "muted" }, "A test commands points, waits, checks readings and asks you questions. It uses point names, so one test runs on every controller that has those points. Everything it commands is released when it ends."),
+      el("p", { cls: "muted" }, "Start from an example and change it to fit your sequence, or make your own with New test."),
+      el("div", { cls: "row-gap" }, ...job.test_starters.map(s => button(s.name, () => editTest({ ...structuredClone(s), id: null })))));
+    return;
+  }
+  const bound = new Set(job.controllers.filter(c => c.binding).map(c => c.name));
+  const rows = applies(t), others = t.controllers.filter(c => !rows.includes(c));
+  const canRun = c => !c.problems.length && bound.has(c.name);
+  picked = new Set([...picked].filter(n => rows.some(c => c.name === n && canRun(c))));
+  const runBtn = button("", ev => busy(ev.target, () => startRun(t, rows.map(c => c.name).filter(n => picked.has(n)))), "btn-primary big");
+  const boxes = new Map(rows.map(c => [c.name, el("input", {
+    type: "checkbox", checked: picked.has(c.name), disabled: !canRun(c), ariaLabel: `Run on ${c.name}`,
+    onchange: ev => { if (ev.target.checked) picked.add(c.name); else picked.delete(c.name); update(); },
+  })]));
+  const update = () => {
+    runBtn.textContent = picked.size > 1 ? `Run on ${picked.size} controllers` : picked.size ? `Run on ${[...picked][0]}` : "Choose controllers to run";
+    runBtn.disabled = !picked.size || run.running;
+    for (const [name, box] of boxes) box.checked = picked.has(name);
+  };
+  const pickAll = want => { picked = new Set(rows.filter(c => canRun(c) && want(c)).map(c => c.name)); update(); };
+  $("test-card").replaceChildren(...[
+    el("div", { cls: "row-between" }, el("h2", { cls: "point-name" }, t.name), el("div", { cls: "row-gap" },
+      button("Edit", () => editTest(structuredClone(t))),
+      button("Duplicate", () => editTest({ ...structuredClone(t), id: null, name: `${t.name} copy` })),
+      button("Remove", ev => busy(ev.target, async () => {
+        if (!confirm(`Remove ${t.name}? Its results stay in the job file.`)) return;
+        await jobPost("test/remove", { id: t.id });
+        testId = null;
+        await refresh();
+      })))),
+    t.purpose ? el("p", { cls: "muted flat" }, t.purpose) : null,
+    el("ol", { cls: "step-list" }, ...t.text.map(s => el("li", {}, s))),
+    el("p", { cls: "muted flat" }, (t.keep_going ? "Carries on after a failed check." : "Stops at the first failed check.") + " Releases everything it commanded when it ends."),
+    rows.length ? el("div", { cls: "row-between" }, runBtn, el("div", { cls: "row-gap" },
+      button("Select all", () => pickAll(() => true)), button("Select not passed", () => pickAll(c => c.status !== "pass")), button("Clear", () => pickAll(() => false)))) : null,
+    rows.length ? el("div", { cls: "table-wrapper" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["", "Controller", "Status", "Last run", ""].map(x => el("th", {}, x)))),
+      el("tbody", {}, ...rows.map(c => el("tr", {},
+        el("td", {}, boxes.get(c.name)), el("td", {}, el("b", {}, c.name)), el("td", {}, pill(c.status)),
+        el("td", {}, c.problems.length ? `Cannot run now: ${c.problems.join("; ")}` : !bound.has(c.name) ? "Not found on the network yet"
+          : c.last ? `${c.last.initials}, ${new Date(c.last.ts).toLocaleString()}${c.last.detail ? `. ${c.last.detail}` : ""}` : ""),
+        el("td", { cls: "actions-cell" }, c.last && button("Steps", ev => busy(ev.target, () => showRun(c.last.id))))))))) : null,
+    others.length ? el("details", { open: !rows.length }, el("summary", {}, `Does not fit ${others.length} controller(s)`),
+      el("ul", {}, ...others.slice(0, 50).map(c => el("li", {}, `${c.name}: ${c.problems.join("; ")}`)))) : null,
+  ].filter(Boolean));
+  update();
+}
+
+const stepRows = steps => el("ol", { cls: "step-list" }, ...steps.map(s => el("li", { cls: s.outcome || "waiting" },
+  el("span", {}, s.text), s.outcome ? pill(s.outcome) : null, s.detail ? el("div", { cls: "muted" }, s.detail) : null)));
+
+async function showRun(id) {
+  const { run: r } = await getJson(`/api/job/test/run?job=${encodeURIComponent(job.job)}&run=${id}`);
+  openDialog(`${r.name} on ${r.controller}`, [
+    el("div", { cls: "row-gap" }, pill(r.outcome), el("span", { cls: "muted" }, `${r.initials}, ${new Date(r.ts).toLocaleString()}`)),
+    r.unreleased.length ? el("p", { cls: "note bad" }, `Could not be released: ${r.unreleased.join(", ")}`) : null,
+    stepRows(r.steps),
+  ].filter(Boolean), [], "Close");
+}
+
+async function startRun(t, controllers) {
+  const initials = $("initials").value.trim();
+  if (!initials) { $("initials").focus(); throw new Error("Enter your initials at the top first"); }
+  const points = [...new Set(t.steps.filter(s => s.action === "set").map(s => s.point.replace("{controller}", "")).map(s => s.trim()))];
+  const where = controllers.length > 1 ? `${controllers.length} controllers, one at a time` : controllers[0];
+  if (points.length && !confirm(`${t.name} will command ${points.join(", ")} on ${where}.\n\nMake sure the equipment is safe to move. Start now?`)) return;
+  showProgress(await jobPost("test/start", { test: t.id, text: t.text, controllers, initials }));
+  $("run-card").scrollIntoView({ block: "nearest" });
+}
+
+// Follow a run. The server runs it, so it carries on if this page is closed.
+async function pollRun() {
+  clearTimeout(runTimer);
+  try { showProgress(await getJson("/api/job/test/status")); }
+  catch { runTimer = setTimeout(pollRun, 3000); }
+}
+
+let shownAsk = null;
+function showProgress(s) {
+  clearTimeout(runTimer);
+  const was = run;
+  run = s;
+  const here = job && s.job === job.job;
+  $("run-bar").hidden = !s.running;
+  $("run-show").hidden = !here;
+  if (s.running) {
+    const of = s.total > 1 ? ` (${s.finished.length + 1} of ${s.total})` : "";
+    $("run-text").textContent = s.stopping ? `Stopping ${s.name} and releasing its points...` : s.ask ? `${s.name} on ${s.controller} needs an answer` : `Running ${s.name} on ${s.controller}${of}`;
+    $("run-stop").disabled = s.stopping;
+    runTimer = setTimeout(pollRun, 700);
+  }
+  if (!here) return;
+  $("run-card").hidden = !s.running && !was.running && $("run-card").hidden;
+  if (!$("run-card").children.length) {
+    $("run-card").append(el("div", { id: "run-head" }), el("div", { id: "run-ask" }), el("div", { id: "run-steps" }));
+  }
+  const left = s.running && s.left !== null && !s.ask ? `, up to ${s.left} s left` : "";
+  $("run-head").replaceChildren(el("div", { cls: "row-between" },
+    el("h2", {}, `${s.name} on ${s.controller}`),
+    s.running ? el("span", { cls: "muted" }, `Step ${s.current + 1} of ${s.steps.length}${left}`) : button("Close", () => { $("run-card").hidden = true; })),
+  ...(s.finished || []).filter(f => s.total > 1 || !s.running).map(f => el("p", { cls: `note ${f.outcome === "pass" ? "ok" : "bad"}` }, `${f.controller}: ${STATUS[f.outcome]}${f.detail ? `. ${f.detail}` : ""}`)),
+  ...(s.error ? [el("p", { cls: "note bad" }, s.error)] : []));
+  $("run-steps").replaceChildren(stepRows(s.steps));
+  if (s.running) $("run-steps").querySelectorAll("li")[s.current]?.classList.add("now");
+  if ((s.ask?.id ?? null) !== shownAsk) { // rebuilt only for a new question, so a note being typed is kept
+    shownAsk = s.ask?.id ?? null;
+    $("run-ask").replaceChildren(...(s.ask ? [askBox(s.ask)] : []));
+  }
+  if (was.running && !s.running) {
+    const failed = s.finished.filter(f => f.outcome !== "pass").length;
+    const stuck = s.finished.some(f => f.unreleased.length);
+    toast(stuck ? "A point could not be released. Use Release all" : failed ? `${s.name}: ${failed} did not pass` : `${s.name}: passed`, stuck || failed ? "err" : "ok");
+    refresh().catch(e => toast(e.message, "err"));
+  } else if (!was.running && s.running) renderTestCardUnlessEditing();
+  if (s.running) refreshOverrides();
+}
+const renderTestCardUnlessEditing = () => { if (!draft) renderTestCard(); };
+
+function askBox(ask) {
+  const note = el("input", { type: "text", maxLength: 500, placeholder: "Note (optional)", ariaLabel: "Note" });
+  const send = ok => ev => busy(ev.target, async () => { await jobPost("test/answer", { ask: ask.id, ok, note: note.value }); await pollRun(); });
+  return el("div", { cls: "note warn stack-gap" }, el("b", { cls: "question" }, ask.question), note,
+    el("div", { cls: "row-gap" }, button("Yes", send(true), "btn-ok big"), button("No", send(false), "btn-danger big")));
+}
+
+$("run-stop").onclick = ev => busy(ev.target, async () => { showProgress(await post("/api/job/test/stop", {})); });
+$("run-show").onclick = () => { showTab("tests"); $("run-card").hidden = false; $("run-card").scrollIntoView({ block: "nearest" }); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollRun(); });
+
+// Editing a test
+$("new-test").onclick = () => editTest({ id: null, name: "", purpose: "", keep_going: false, steps: [{ action: "set" }, { action: "check", op: "between" }] });
+$("copy-tests").onclick = ev => busy(ev.target, async () => {
+  const jobs = (await getJson("/api/jobs")).jobs.filter(j => j.job.toLowerCase() !== job.job.toLowerCase() && !j.error);
+  if (!jobs.length) throw new Error("There is no other job to copy from");
+  const pick = el("select", {}, ...jobs.map(j => el("option", { value: j.job }, j.name)));
+  openDialog("Copy tests from another job", [el("label", { cls: "stack" }, "Job", pick)], [button("Copy", e2 => busy(e2.target, async () => {
+    const r = await jobPost("test/copy", { source: pick.value });
+    $("dlg").close();
+    await refresh();
+    toast(`${r.copied.length} test(s) copied${r.skipped.length ? `, ${r.skipped.length} already here` : ""}`, r.copied.length ? "ok" : "warn");
+  }), "btn-primary")]);
+});
+
+function editTest(t) {
+  if (draft && !confirm("Leave without saving this test?")) return;
+  draft = t;
+  // A name such as "VAV-1 Damper" is offered as "{controller} Damper", so the test fits every VAV
+  const names = new Set(job.points.map(p => p.name.replace(p.controller, "{controller}")));
+  $("point-names").replaceChildren(...[...names].slice(0, 1000).map(n => el("option", { value: n })));
+  renderEditor();
+  $("test-card").scrollIntoView({ block: "nearest" });
+}
+
+function renderEditor() {
+  const field = (obj, key, props = {}) => el("input", { type: "text", value: obj[key] ?? "", oninput: ev => { obj[key] = ev.target.value; }, ...props });
+  const choose = (obj, key, options) => el("select", { ariaLabel: key === "op" ? "Check" : "Step", onchange: ev => { obj[key] = ev.target.value; renderEditor(); } },
+    ...options.map(([v, label]) => el("option", { value: v, selected: v === obj[key] }, label)));
+  const num = (s, key, label) => field(s, key, { inputMode: "decimal", size: 7, ariaLabel: label, placeholder: label });
+  const point = s => { const i = field(s, "point", { placeholder: "Point name", ariaLabel: "Point name", size: 22 }); i.setAttribute("list", "point-names"); return i; };
+  const parts = s => {
+    if (s.action === "wait") return [num(s, "seconds", "Seconds"), "seconds"];
+    if (s.action === "ask") return [field(s, "question", { placeholder: "Question to answer yes or no", ariaLabel: "Question", cls: "grow", size: 40 })];
+    if (s.action === "set") return [point(s), "to", num(s, "value", "Value")];
+    if (s.action !== "check") return [point(s)];
+    s.op ||= "between";
+    return [point(s), choose(s, "op", Object.entries(job.test_checks).map(([k, c]) => [k, c.title])), num(s, "value", job.test_checks[s.op].values === 2 ? "Low" : "Value"),
+      ...(job.test_checks[s.op].values === 2 ? ["and", num(s, "high", "High")] : []), "within", num(s, "within", "0"), "seconds"];
+  };
+  const move = (i, by) => { const [s] = draft.steps.splice(i, 1); draft.steps.splice(i + by, 0, s); renderEditor(); };
+  const small = (label, title, onclick, disabled = false) => el("button", { type: "button", cls: "btn-icon", title, ariaLabel: title, onclick, disabled }, label);
+  const d = draft;
+  const examples = d.id === null && !d.name && el("div", { cls: "row-gap" }, el("span", { cls: "muted" }, "Start from an example:"),
+    ...job.test_starters.map(s => button(s.name, () => { draft = null; editTest({ ...structuredClone(s), id: null }); })));
+  $("test-card").replaceChildren(
+    el("h2", {}, d.id === null ? "New test" : "Edit test"), ...(examples ? [examples] : []),
+    el("div", { cls: "form-grid" }, el("label", {}, "Name", field(d, "name", { maxLength: 80 })), el("label", {}, "What it proves (optional)", field(d, "purpose", { maxLength: 500 }))),
+    el("ol", { cls: "step-edit" }, ...d.steps.map((s, i) => el("li", {},
+      el("div", { cls: "row-gap grow" }, choose(s, "action", Object.entries(job.test_actions)), ...parts(s)),
+      el("div", { cls: "step-tools" }, small("\u2191", "Move up", () => move(i, -1), i === 0), small("\u2193", "Move down", () => move(i, 1), i === d.steps.length - 1),
+        small("\u00d7", "Remove step", () => { d.steps.splice(i, 1); renderEditor(); }))))),
+    el("div", {}, button("Add a step", () => { d.steps.push({ action: "check", op: "between" }); renderEditor(); })),
+    el("label", {}, el("input", { type: "checkbox", checked: d.keep_going, onchange: ev => { d.keep_going = ev.target.checked; } }), " Carry on after a failed check"),
+    el("p", { cls: "muted flat" }, "Everything the test commands is released when it ends. A check passes as soon as it is true, and fails if it is still not true when its time is up. To check a rise or fall, record the reading first."),
+    el("div", { cls: "row-gap" }, button("Save test", ev => busy(ev.target, async () => {
+      const old = d.id !== null && job.tests.find(t => t.id === d.id);
+      const r = await jobPost("test/save", { id: d.id, test: d });
+      draft = null;
+      testId = r.id;
+      await refresh();
+      const now = currentTest();
+      const redo = old && now.controllers.some((c, i) => c.status === "retest" && old.controllers[i]?.status !== "retest");
+      toast(redo ? "Saved. Controllers already tested now need a retest" : "Saved", redo ? "warn" : "ok");
+    }), "btn-primary big"), button("Cancel", () => { draft = null; renderTests(); }, "big")));
+}
+
 // --- Start ---
 (async () => {
   const slug = new URLSearchParams(location.search).get("job");
   refreshOverrides();
   try { if (slug) await openJob(slug); else await showJobs(); }
   catch (e) { toast(e.message, "err"); await showJobs(); }
+  pollRun();
 })();

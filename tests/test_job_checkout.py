@@ -160,7 +160,7 @@ class JobCase(DeviceCase):
         env.start()
         self.addCleanup(env.stop)
         self.mgr = WorkbenchManager()
-        self.api = job_api.JobApi(self.mgr)
+        self.api = self.mgr.jobs
 
     def post(self, path, **body):
         return self.api.post(path, body)

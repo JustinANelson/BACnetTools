@@ -22,6 +22,15 @@ Open **Point Checkout** in the sidebar (BACnet/IP controllers, including those b
 
 **When the points list is revised:** use **Export for Excel**, edit it and import it again, or use **Edit** for one point. You see every change before it applies. Results stay with their points, and tested points whose address, units, range or controller changed show **Retest**. Importing a list for some controllers leaves the others alone.
 
+**Functional tests:** open **Tests** to check how equipment works, such as a damper stroke or a reheat valve.
+
+1. Start from an example or click **New test**, then change the points, values and times to fit your sequence. Use the point names from your list. If a name includes the controller's own name, write `{controller}` in its place.
+2. Each step commands a point, waits, records a reading, checks a point, or asks you a question. A check with a time passes as soon as it is true.
+3. Choose the controllers and click **Run**. They run one at a time.
+4. **Stop and release** ends the test and gives control back. The test also releases its points when it finishes or fails.
+
+Keep the program open while a test runs. If the computer loses power or the network, points can stay overridden: open BACnetTools again and use **Release all**.
+
 Each job is one file in `.bacnet_tools\jobs` in your user folder. Hover over the progress text for its full path, and copy that file to back up the job.
 
 ## 3. Five-Command CLI Cheat Sheet

@@ -201,6 +201,7 @@ for (const c of document.querySelectorAll(".chip")) {
 
 // --- Live Monitor ---
 function matches(f) {
+  if ($("hide-quiet").checked && proto === "mstp" && f.type_id <= 1 && f.ok) return false;
   if ($("only-bad").checked && f.ok && !f.error_flag && !/error|reject|abort/i.test(f.info)) return false;
   if (activeChip === "rw" && !/ReadProperty|WriteProperty/i.test(f.service || f.info)) return false;
   if (activeChip === "disc" && !/Who-Is|I-Am/i.test(f.service || f.info)) return false;
@@ -261,22 +262,44 @@ function selectFrame(f, tr) {
   d.lastChild.id = "hex";
 }
 
+// The stream and a refill can both deliver a frame, so `lastSeq` keeps each one to a single row.
+let lastSeq = 0;
 function renderFrames(newFrames) {
   const stick = $("scroller").scrollHeight - $("scroller").scrollTop - $("scroller").clientHeight < 40;
-  for (const f of newFrames) { if (matches(f)) { rows.push(f); tbody.append(rowFor(f)); } }
+  for (const f of newFrames) {
+    if (f.seq <= lastSeq) continue;
+    lastSeq = f.seq;
+    if (matches(f)) { rows.push(f); tbody.append(rowFor(f)); }
+  }
   while (tbody.rows.length > MAX_ROWS) { tbody.deleteRow(0); rows.shift(); }
   $("shown").textContent = tbody.rows.length + " rows";
   if (stick) $("scroller").scrollTop = $("scroller").scrollHeight;
 }
 
-function rebuildFrames() { tbody.replaceChildren(); rows = []; selected = null; since = Math.max(0, since - 3000); poll(true); }
+function clearFrames() { tbody.replaceChildren(); rows = []; selected = null; $("shown").textContent = ""; }
+let refillId = 0, held = null;
+async function refillFrames(from) { // frames that stream in meanwhile are held, so rows stay in order
+  const mine = ++refillId;
+  since = lastSeq = from;
+  held = held || [];
+  let got = [];
+  try { got = (await (await fetch(`/api/frames?since=${from}&limit=${MAX_ROWS}`)).json()).frames; }
+  catch { setStatus("UI cannot reach server", true); }
+  if (mine !== refillId) return;
+  const late = held;
+  held = null;
+  renderFrames(got);
+  renderFrames(late);
+  since = Math.max(since, lastSeq);
+}
+function rebuildFrames() { clearFrames(); refillFrames(Math.max(0, since - MAX_ROWS)); }
 ["hide-quiet", "only-bad", "mac", "text"].forEach(id => $(id).addEventListener("input", rebuildFrames));
-$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; };
-$("clear").onclick = () => { tbody.replaceChildren(); rows = []; selected = null; $("shown").textContent = ""; };
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; if (!paused) refillFrames(lastSeq); };
+$("clear").onclick = clearFrames;
 
 let busy = false;
-async function poll(refill) {
-  if (busy || (paused && !refill)) return;
+async function poll() {
+  if (busy || paused || held) return;
   busy = true;
   try {
     const url = "/api/frames?since=" + since + "&limit=2000" + ($("hide-quiet").checked ? "&hide_quiet=1" : "");
@@ -417,19 +440,30 @@ $("health-btn").onclick = async () => {
   const hasWarn = findingsList.some(f => f.severity === "warn");
   badge.className = "pill " + (hasCrit ? "critical" : (hasWarn ? "warn" : "ok"));
   badge.textContent = hasCrit ? "CRITICAL" : (hasWarn ? "WARNING" : "HEALTHY");
-  const findings = findingsList.map(f => "[" + f.severity.toUpperCase() + "] " + (f.message || f.summary)).join(" | ") || "No issues detected";
+  const findings = findingsList.map(f => "[" + f.severity.toUpperCase() + "] " + (f.message || f.summary));
+  const show = head => {
+    body.replaceChildren(el("div", "", head));
+    const list = el("ul", "recs-list");
+    for (const f of findings.length ? findings : ["No issues detected"]) list.append(el("li", "", f));
+    body.append(list);
+  };
   if (r.protocol === "bacnet-ip") {
     const lat = r.traffic?.app_latency_ms?.p95 != null ? (r.traffic.app_latency_ms.p95 + "ms") : "n/a";
-    body.textContent = "Packets: " + r.summary.packets + " | Endpoints: " + r.summary.endpoints + " | Devices: " + r.summary.devices + " | Broadcast: " + r.summary.broadcast_pct + "% | App p95: " + lat + " — " + findings;
+    show("Packets: " + r.summary.packets + " | Endpoints: " + r.summary.endpoints + " | Devices: " + r.summary.devices + " | Broadcast: " + r.summary.broadcast_pct + "% | App p95: " + lat);
   } else {
-    const rot = r.token?.rotation_ms ? ("p50=" + r.token.rotation_ms.p50 + "ms p95=" + r.token.rotation_ms.p95 + "ms") : "n/a";
-    body.textContent = "Frames: " + r.summary.frames + " | Masters: " + (r.summary.masters || []).join(",") + " | Rotation: " + rot + " | Failed passes: " + (r.token?.failed_passes ?? 0) + " — " + findings;
+    const rot = r.token?.rotation_ms?.p50 != null ? ("p50=" + r.token.rotation_ms.p50 + "ms p95=" + r.token.rotation_ms.p95 + "ms") : "n/a";
+    show("Frames: " + r.summary.frames + " | Masters: " + (r.summary.masters || []).join(",") + " | Rotation: " + rot + " | Failed passes: " + (r.token?.failed_passes ?? 0));
   }
 };
 $("health-close").onclick = () => { $("health-panel").hidden = true; };
 
 // --- Session & Point Modals ---
 $("open-session-dlg").onclick = () => { loadSerialPorts(); $("session-dlg").showModal(); };
+function showSessionFields() {
+  for (const l of document.querySelectorAll("#session-form [data-modes]")) l.hidden = !l.dataset.modes.split(" ").includes($("sess-mode").value);
+}
+$("sess-mode").onchange = showSessionFields;
+showSessionFields();
 $("sess-cancel").onclick = () => $("session-dlg").close();
 $("session-form").onsubmit = async e => {
   e.preventDefault();
@@ -444,9 +478,11 @@ $("session-form").onsubmit = async e => {
     instance: +$("sess-inst").value,
   });
   if (res.error) { showToast(res.error, "err"); return; }
-  since = 0; tbody.replaceChildren(); rows = [];
   $("session-dlg").close();
-  refreshState(); poll(true);
+  clearFrames();
+  since = lastSeq = 0;
+  await refreshState();
+  startFrameStream(); // the old stream would keep waiting for the last session's frame numbers
 };
 $("stop-session-btn").onclick = async () => { await postJson("/api/session/stop", {}); refreshState(); };
 
@@ -500,7 +536,7 @@ function showAnalysis(r) {
       const bw = Math.max(2, 700 / Math.max(1, tl.length) - 1);
       return `<rect x="${xPos.toFixed(1)}" y="${(100 - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="var(--accent)" opacity="0.85"/>`;
     }).join("");
-    $("an-chart").innerHTML = `<svg viewBox="0 0 700 105" style="width:100%;height:120px;display:block">${bars}</svg>`;
+    $("an-chart").innerHTML = `<svg viewBox="0 0 700 105" preserveAspectRatio="none" style="width:100%;height:120px;display:block">${bars}</svg>`;
   }
   const fd = $("an-findings"); fd.replaceChildren();
   if (!(r.findings || []).length) fd.append(el("span", "pill ok", "No issues detected"));
@@ -591,6 +627,9 @@ function browserTarget() {
   return base;
 }
 
+// Controllers send 32-bit reals, so 72.4 arrives as 72.4000015
+const tidy = v => typeof v === "number" ? String(Number(v.toPrecision(7))) : String(v);
+
 function renderObjectTree() {
   const box = $("exp-tree");
   box.replaceChildren();
@@ -612,7 +651,7 @@ function renderObjectTree() {
     if (inspectedObj && inspectedObj.obj_type === o.obj_type && inspectedObj.instance === o.instance) {
       btn.classList.add("active");
     }
-    const pvTxt = o.display_value ?? (o.present_value !== null && o.present_value !== undefined ? String(o.present_value) : "");
+    const pvTxt = o.display_value ?? (o.present_value !== null && o.present_value !== undefined ? tidy(o.present_value) : "");
     btn.append(
       el("span", "", `${o.name || o.type_name} (${o.type_name},${o.instance})`),
       el("span", "muted", pvTxt)
@@ -921,7 +960,7 @@ function renderWatchlist() {
     const tdRm = el("td"), rm = el("button", "", "Remove");
     rm.onclick = () => { watchlist = watchlist.filter(x => x.key !== w.key); saveWatchlist(); renderWatchlist(); };
     tdRm.append(rm);
-    tr.append(el("td", "", `${w.type_name},${w.instance}`), el("td", "", w.name), el("td", "", `${w.value ?? "-"} ${w.unit}`), tdTrend, tdRm);
+    tr.append(el("td", "", `${w.type_name},${w.instance}`), el("td", "", w.name), el("td", "", `${tidy(w.value ?? "-")} ${w.unit}`), tdTrend, tdRm);
     tb.append(tr);
   }
   tbl.append(tb); box.append(tbl);
@@ -1206,7 +1245,8 @@ if ($("exp-topo-btn")) {
         timeout: 1.5,
       });
       if (r.error) { $("topo-svg-box").textContent = r.error; return; }
-      $("topo-svg-box").innerHTML = r.svg || "";
+      if ((r.topology?.devices || []).length || (r.topology?.routers || []).length) $("topo-svg-box").innerHTML = r.svg || "";
+      else $("topo-svg-box").textContent = "No devices answered. Check the broadcast address and port, then try again.";
       const fbox = $("topo-findings");
       fbox.replaceChildren();
       for (const f of (r.topology && r.topology.findings) || []) {
@@ -1224,6 +1264,7 @@ function renderCompareResult(data) {
   box.replaceChildren();
   if (data.error) { box.append(el("div", "empty", data.error)); return; }
   const cmp = data.comparison || {};
+  const text = v => v === null || v === undefined ? "-" : String(v);
   const tbl = el("table");
   const thead = el("thead");
   const hr = el("tr");
@@ -1232,12 +1273,9 @@ function renderCompareResult(data) {
   const tb = el("tbody");
   for (const row of cmp.overall || []) {
     const tr = el("tr");
-    tr.append(
-      el("td", "", String(row[0])),
-      el("td", "", row[2] === null || row[2] === undefined ? "-" : String(row[2])),
-      el("td", "", row[3] === null || row[3] === undefined ? "-" : String(row[3])),
-      el("td", "", row[1] || "")
-    );
+    // MS/TP rows are [name, unit, before, after, delta]; BACnet/IP rows have no unit
+    const [name, unit, before, after, change] = row.length === 5 ? row : [row[0], "", ...row.slice(1)];
+    tr.append(el("td", "", unit ? `${name} (${unit})` : name), el("td", "", text(before)), el("td", "", text(after)), el("td", "", text(change)));
     tb.append(tr);
   }
   tbl.append(thead, tb);
@@ -1294,32 +1332,26 @@ if ($("si-p1-btn")) {
 }
 
 // Upgrade live traffic feed to Server-Sent Events with graceful polling fallback
-let sseActive = false;
+let stream = null, pollTimer = null;
 function startFrameStream() {
-  if (typeof EventSource === "undefined") {
-    setInterval(poll, 400);
-    return;
-  }
-  try {
-    const es = new EventSource("/api/frames/stream?since=" + since);
-    es.onopen = () => { sseActive = true; };
-    es.onmessage = ev => {
-      if (paused) return;
-      try {
-        const r = JSON.parse(ev.data);
-        if (r.last !== undefined) since = r.last;
-        if (Array.isArray(r.frames) && r.frames.length) renderFrames(r.frames);
-      } catch {}
-    };
-    es.onerror = () => {
-      if (!sseActive) {
-        es.close();
-        setInterval(poll, 400);
-      }
-    };
-  } catch {
-    setInterval(poll, 400);
-  }
+  stream?.close();
+  if (typeof EventSource === "undefined") { pollTimer ??= setInterval(poll, 400); return; }
+  const es = stream = new EventSource("/api/frames/stream?since=" + since);
+  let opened = false;
+  es.onopen = () => { opened = true; };
+  es.onmessage = ev => {
+    if (paused || es !== stream) return;
+    const r = JSON.parse(ev.data);
+    if (held) { held.push(...r.frames); return; }
+    since = r.last;
+    renderFrames(r.frames);
+  };
+  es.onerror = () => { // the server ends each stream after a while: carry on from the last frame
+    es.close();
+    if (es !== stream) return;
+    if (opened) setTimeout(() => { if (es === stream) startFrameStream(); }, 500);
+    else pollTimer ??= setInterval(poll, 400);
+  };
 }
 
 loadRecentTargets();
@@ -1329,9 +1361,8 @@ applySafeMode();
 syncSafeModeFromServer();
 refreshLedger();
 refreshProfiles();
-startFrameStream();
 setInterval(refreshState, 1000);
 setInterval(refreshLedger, 3000);
-poll();
-refreshState();
+// The protocol decides which frames are quiet, so load it before the first rows
+refreshState().then(startFrameStream);
 loadLocalNetwork();

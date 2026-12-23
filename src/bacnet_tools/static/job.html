@@ -24,6 +24,7 @@ try {
   </div>
   <nav class="job-tabs" id="tabs" aria-label="Job" hidden>
     <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
+    <button type="button" class="nav-btn" data-tab="tests">Tests</button>
     <button type="button" class="nav-btn" data-tab="list">Points list</button>
     <button type="button" class="nav-btn" data-tab="controllers">Controllers</button>
   </nav>
@@ -34,9 +35,17 @@ try {
   </div>
 </header>
 
+<div class="alerts">
 <div id="override-bar" class="override-bar" role="status" hidden>
   <span id="override-text"></span>
   <button type="button" id="release-all" class="btn-danger">Release all</button>
+</div>
+
+<div id="run-bar" class="override-bar run-bar" role="status" hidden>
+  <span id="run-text"></span>
+  <button type="button" id="run-show">Show</button>
+  <button type="button" id="run-stop" class="btn-danger">Stop and release</button>
+</div>
 </div>
 
 <main class="job-main">
@@ -73,6 +82,25 @@ try {
       <div class="scroll" id="point-list"></div>
     </div>
     <div class="card pad" id="point-card"><p class="muted">Choose a point to check.</p></div>
+  </section>
+
+  <section id="tab-tests" class="tests" hidden>
+    <aside class="card">
+      <div class="card-head"><h2>Functional tests</h2></div>
+      <div class="scroll" id="test-list"></div>
+      <div class="pad stack-gap">
+        <button type="button" id="new-test" class="btn-primary">New test</button>
+        <button type="button" id="copy-tests">Copy from another job</button>
+        <div class="row-gap">
+          <a class="btn" id="dl-tests">Results CSV</a>
+          <a class="btn" id="dl-runs">Full history</a>
+        </div>
+      </div>
+    </aside>
+    <div class="stack-gap">
+      <div class="card pad" id="run-card" hidden></div>
+      <div class="card pad" id="test-card"></div>
+    </div>
   </section>
 
   <section id="tab-list" hidden>
@@ -135,6 +163,7 @@ try {
 </main>
 
 <dialog id="dlg"><form method="dialog" id="dlg-form" class="dlg-form"></form></dialog>
+<datalist id="point-names"></datalist>
 <div id="toast" class="toast" role="alert" hidden></div>
 <script src="/job.js"></script>
 </body>

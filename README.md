@@ -16,7 +16,7 @@ Pure Python (3.11+), **standard library only**. `pyserial` is optional and neede
 - **BACnet MS/TP (RS-485)**: Annex G CRCs, frame codec, stream framer, pcap/pcapng I/O (linktype 165), token/PFM/DER/CRC/vendor-group analysis, live serial monitor, and active `MstpMasterNode` + `VirtualDevice`.
 - **Siemens APOGEE P1 & P2**: Protocol parsing and adapters for Siemens P1 (FLN) and P2 (BLN/ALN) networks.
 - **Field Workbench Web UI**: Local browser-based workbench (`ui --open` or `BACnetTools.bat`) with portable HTML reports and JSON snapshots.
-- **Point Checkout**: one job file per building, points lists you can revise and re-import from Excel, guided point-to-point checkout with retest flags, and CSV results.
+- **Point Checkout**: one job file per building, points lists you can revise and re-import from Excel, guided point-to-point checkout with retest flags, reusable functional tests that release what they command, and CSV results.
 - **Field Commissioning & Workbench UI**: Override safety ledger with one-click Release All & CSV audit export, server-side `--read-only` safe mode, saved site profiles, declarative commissioning checklists, interactive REPL (`shell`), SSE live traffic streaming, before/after capture compare, Mermaid/SVG network topology maps, Siemens P1/P2 UI panel, and portable `.pyz` zipapp build (`python scripts/build_zipapp.py`).
 - **Seeded Simulators & Comparison**: Deterministic synthetic captures (`siemens-only`, `mixed-vendor`, `bip-clean`, `bip-broadcast-storm`, `bip-bbmd-trouble`) for hardware-free testing, training, and side-by-side capture diffs.
 

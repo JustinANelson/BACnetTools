@@ -202,7 +202,7 @@ try {
         <label id="quiet-wrap"><input type="checkbox" id="hide-quiet" checked> Hide token / PFM</label>
         <input type="checkbox" id="only-bad" hidden>
         <label><span id="addr-lbl">MAC</span> <input type="text" id="mac" placeholder="any" class="inp-sm"></label>
-        <input type="text" id="text" placeholder="Filter text (e.g. ReadProperty)">
+        <input type="text" id="text" placeholder="Filter text (e.g. ReadProperty)" size="28">
         <button type="button" id="pause">Pause</button>
         <button type="button" id="clear">Clear</button>
         <button type="button" id="health-btn" class="btn-primary">Check Health</button>
@@ -283,7 +283,7 @@ try {
           </div>
         </div>
       </div>
-      <div class="card pad" style="margin-top:12px">
+      <div class="card pad">
         <div class="card-sub">Before / After Capture Compare</div>
         <div class="row-gap">
           <label>Before Scenario
@@ -438,7 +438,7 @@ try {
 <dialog id="session-dlg" closedby="any" aria-labelledby="session-dlg-title">
   <h2 id="session-dlg-title">Start Live Session</h2>
   <form method="dialog" id="session-form" class="dlg-form">
-    <label>Mode
+    <label class="stack">Mode
       <select id="sess-mode">
         <option value="bip-virtual">BACnet/IP Virtual LAN (Simulated Peers, No Hardware)</option>
         <option value="mstp-virtual">BACnet MS/TP Virtual Bus (Simulated Peers, No Hardware)</option>
@@ -447,10 +447,10 @@ try {
       </select>
     </label>
     <div class="form-grid">
-      <label>Serial Port
+      <label data-modes="mstp-serial">Serial Port
         <select id="sess-port"><option value="">(no COM ports)</option></select>
       </label>
-      <label>MS/TP Baud
+      <label data-modes="mstp-serial mstp-virtual">MS/TP Baud
         <select id="sess-baud">
           <option value="4800">4800</option>
           <option value="9600">9600</option>
@@ -460,10 +460,10 @@ try {
           <option value="115200">115200</option>
         </select>
       </label>
-      <label>MS/TP MAC <input type="number" id="sess-mac" value="120" min="0" max="127"></label>
-      <label>UDP Bind IP <input type="text" id="sess-bind" value="0.0.0.0"></label>
-      <label>UDP Port <input type="number" id="sess-uport" value="47808"></label>
-      <label>BBMD (UDP listener) <input type="text" id="sess-bbmd" placeholder="optional ip:47808"></label>
+      <label data-modes="mstp-serial mstp-virtual">MS/TP MAC <input type="number" id="sess-mac" value="120" min="0" max="127"></label>
+      <label data-modes="bip-udp">UDP Bind IP <input type="text" id="sess-bind" value="0.0.0.0"></label>
+      <label data-modes="bip-udp">UDP Port <input type="number" id="sess-uport" value="47808"></label>
+      <label data-modes="bip-udp">BBMD (UDP listener) <input type="text" id="sess-bbmd" placeholder="optional ip:47808"></label>
       <label>Device Instance <input type="number" id="sess-inst" value="9100"></label>
     </div>
     <div class="dlg-actions">
