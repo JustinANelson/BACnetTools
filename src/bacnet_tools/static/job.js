@@ -1,6 +1,7 @@
 "use strict";
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
 // closeout.js adds issues, snapshots, trends and the report. startup.js adds startup checklists and found controllers.
+// balance.js adds air balancing and group commands.
 
 const $ = id => document.getElementById(id);
 const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
@@ -90,6 +91,7 @@ async function openJob(slug) {
   picked.clear();
   resetCloseout();
   resetStartup();
+  resetBalance();
   closePoint();
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
@@ -102,7 +104,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "startup", "checkout", "tests", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "startup", "checkout", "tests", "balance", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -141,6 +143,7 @@ function render() {
   renderTests();
   renderCloseout();
   renderStartup();
+  renderBalance();
   renderList();
   renderControllers();
 }
@@ -360,12 +363,13 @@ $("release-all").onclick = ev => busy(ev.target, async () => {
   const list = overrides.map(e => `${e.target} ${e.type_name},${e.instance} = ${e.new_value}${e.this_session ? "" : "  (earlier session)"}`);
   const old = overrides.some(e => !e.this_session) ? "\n\nSome are from an earlier session. Make sure this computer is at the same site." : "";
   if (!overrides.length || !confirm(`Release ${list.length} override(s)?\n\n${list.slice(0, 15).join("\n")}${list.length > 15 ? `\n...and ${list.length - 15} more` : ""}${old}`)) return;
-  if (run.running) toast("Stopping the test first...");
+  if (run.running || hold.running) toast("Stopping what is running first...");
   const r = await post("/api/ledger/release-all", { ids: overrides.map(e => e.id) });
   if (r.failed.length) toast(`${r.failed.length} could not be released: ${r.failed[0].error}`, "err");
   else toast(`Released ${r.released.length}`, "ok");
   await refreshOverrides();
   if (cur) readPoint(cur);
+  if (boxView) readBox(boxView);
   await freshReport();
 });
 
@@ -814,4 +818,5 @@ document.addEventListener("DOMContentLoaded", async () => {
   catch (e) { toast(e.message, "err"); await showJobs(); }
   pollRun();
   pollRecording();
+  pollHold();
 });

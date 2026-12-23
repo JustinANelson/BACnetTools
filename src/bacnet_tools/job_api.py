@@ -9,6 +9,19 @@ from __future__ import annotations
 import contextlib
 import datetime
 
+from .balance import (
+    FORMULAS,
+    ROLES,
+    TARGETS,
+    balance_csv,
+    clean_design,
+    clean_hold,
+    clean_setup,
+    find_points,
+    flow_rows,
+    parse_designs,
+    show_flow,
+)
 from .bip.bvlc import DEFAULT_BIP_PORT
 from .bip.client import (
     discover_with_meta,
@@ -54,6 +67,7 @@ from .functest import (
     tests_csv,
 )
 from .functest_runner import TestRunner
+from .group_runner import GroupHold
 from .issues import STATUSES, issues_csv
 from .job_store import Job, JobError, create_job, list_jobs
 from .ledger import slot_key
@@ -117,13 +131,17 @@ class JobApi:
     def __init__(self, mgr) -> None:
         self.mgr = mgr
         self.runner = TestRunner(self)
+        self.group = GroupHold(self)
         self.snapshots = SnapshotTaker(self)
         self.trends = TrendRecorder(self)
 
     def close(self) -> None:
-        """Stop a running test and wait while it releases its points."""
-        if self.runner.running():
-            self.runner.stop(wait=30)
+        """Stop a running test or group command, and wait while it releases its points."""
+        self.runner.stop()
+        self.group.stop()
+        for worker in (self.runner, self.group):
+            if worker.running():
+                worker.stop(wait=30)
 
     def shutdown(self) -> None:
         """The server is closing: give control back first, then finish the recordings."""
@@ -143,6 +161,8 @@ class JobApi:
             return template_csv(), "points-template.csv"
         if path == "/api/job/test/status":
             return self.runner.status(), None
+        if path == "/api/job/group/status":
+            return self.group.status(), None
         if path == "/api/job/recording":
             return {"snapshot": self.snapshots.status(), "trend": self.trends.status()}, None
         job = Job(q.get("job", [""])[0])
@@ -170,6 +190,8 @@ class JobApi:
         slug = job.path.stem
         if path == "/api/job/startup.csv":
             return startup_csv(self._startup(state, points)[1]), f"{slug}-startup.csv"
+        if path == "/api/job/balance.csv":
+            return balance_csv(self._flows(state, points)), f"{slug}-balancing.csv"
         if path == "/api/job/devices.csv":
             return devices_csv(self._startup(state, points)[0]), f"{slug}-controllers.csv"
         if path == "/api/job/points.csv":
@@ -220,6 +242,10 @@ class JobApi:
         return units, cells([c for c in state["checklists"] if c["active"]], units, latest_marks(state["marks"]))
 
     @staticmethod
+    def _flows(state: dict, points: list[dict]) -> list[dict]:
+        return flow_rows(list(controller_instances(points)), state["meta"].get("designs", {}), state["flows"])
+
+    @staticmethod
     def _with_status(state: dict) -> list[dict]:
         last = {r["point_id"]: r for r in state["results"]}
         return [
@@ -237,7 +263,8 @@ class JobApi:
         tests = self._tests(state, points)
         units, startup = self._startup(state, points)
         checklists = [c for c in state["checklists"] if c["active"]]
-        current = fingerprint(points, tests, state["issues"], startup)
+        flows = self._flows(state, points)
+        current = fingerprint(points, tests, state["issues"], startup, flows)
         return {
             "job": job.path.stem, "name": state["meta"]["name"], "path": str(job.path),
             "revision": state["meta"]["revision"], "points": points, "controllers": controllers,
@@ -250,6 +277,9 @@ class JobApi:
             "checklists": checklists, "checklist_starters": starter_checklists(), "mark_words": MARKS,
             "units": [{**u, "checklists": [c["id"] for c in checklists if applies(c, u)]} for u in units],
             "marks": latest_marks(state["marks"]), "device_notes": device_notes(units),
+            "flows": flows, "designs": state["meta"].get("designs", {}),
+            "balance_setup": clean_setup(state["meta"].get("balance_setup", {})),
+            "balance_words": {"targets": TARGETS, "roles": ROLES, "formulas": FORMULAS},
             "tests": tests, "test_starters": starter_tests(),
             "test_actions": ACTIONS, "test_checks": {k: {"title": title, "values": n} for k, (title, n) in CHECKS.items()},
         }
@@ -291,6 +321,12 @@ class JobApi:
             "/api/job/test/start": self._test_start,
             "/api/job/test/stop": self._test_stop,
             "/api/job/test/answer": self._test_answer,
+            "/api/job/balance/setup": self._balance_setup,
+            "/api/job/balance/designs": self._balance_designs,
+            "/api/job/balance/read": self._balance_read,
+            "/api/job/balance/record": self._balance_record,
+            "/api/job/group/start": self._group_start,
+            "/api/job/group/stop": self._group_stop,
             "/api/job/issue/save": self._issue_save,
             "/api/job/snapshot/start": self._snapshot_start,
             "/api/job/snapshot/stop": self._snapshot_stop,
@@ -798,6 +834,7 @@ class JobApi:
             raise ValueError("enter your initials")
         if self.snapshots.running():
             raise ValueError("wait for the snapshot to finish, or it would record what this test commands")
+        self._no_group_running()
         job = Job(body["job"])
         state = self.state(job)
         test = next((t for t in state["tests"] if t["id"] == int(body["test"])), None)
@@ -832,6 +869,79 @@ class JobApi:
     def _test_answer(self, body: dict) -> dict:
         self.runner.answer(int(body["ask"]), bool(body["ok"]), " ".join(str(body.get("note") or "").split())[:500])
         return {}
+
+    # Balancing
+
+    @staticmethod
+    def _balance_setup(body: dict) -> dict:
+        Job(body["job"]).save_balance_setup(clean_setup(dict(body["setup"])))
+        return {}
+
+    def _balance_designs(self, body: dict) -> dict:
+        """Set design airflows from pasted lines, or for one `controller`."""
+        job = Job(body["job"])
+        names = [c["name"] for c in self.state(job)["controllers"]]
+        if body.get("controller") is None:
+            designs = parse_designs(str(body.get("text") or ""), names)
+        elif body["controller"] in names:
+            designs = {body["controller"]: clean_design(dict(body["design"]))}
+        else:
+            raise JobError(f"{body['controller']} is not in the points list")
+        job.save_designs(designs)
+        return {"count": len(designs)}
+
+    def _balance_read(self, body: dict) -> dict:
+        """What one box shows now, for each point named in the setup."""
+        job, name = Job(body["job"]), str(body["controller"])
+        state = self.state(job)
+        found, problems = find_points(state["balance_setup"], name, [p for p in state["points"] if p["controller"] == name])
+        where = self._where(job, name)
+        out = {}
+        for role, point in found.items():
+            obj = self.inspect_point(point, where)
+            value = clean_value(obj["present_value"])
+            value = value if role == "factor" else show_flow(value)
+            if role == "flow" and (obj.get("status_flags") or {}).get("fault"):
+                problems.append(f"{point['name']} is in fault")
+            out[role] = {"point": point["id"], "address": format_address(point), "name": point["name"], "value": value,
+                         "units": point.get("units") or "", "ours": obj["ours"], "overridden": obj["priority_8"] is not None}
+        return {"points": out, "problems": problems}
+
+    def _balance_record(self, body: dict) -> dict:
+        return {"result": Job(body["job"]).add_flow(str(body["controller"]), body, self._initials(body))}
+
+    # Group commands
+
+    def _no_group_running(self) -> None:
+        if self.group.running():
+            raise ValueError("stop the group command first")
+
+    def _group_start(self, body: dict) -> dict:
+        """Hold the same point at one value on many controllers, until the time is up."""
+        if self.mgr.read_only:
+            raise PermissionError("server is in Read-Only Safe Mode")
+        if self.runner.running() or self.snapshots.running():
+            raise ValueError("wait for the test or snapshot to finish first")
+        job, hold = Job(body["job"]), clean_hold(body)
+        state = self.state(job)
+        bindings = {c["name"]: c["binding"] for c in state["controllers"]}
+        targets = []
+        for name in dict.fromkeys(str(c) for c in body["controllers"]):
+            own = [p for p in state["points"] if p["controller"] == name]
+            found, problems = resolve({"steps": [{"action": "set", "point": hold["point"]}]}, name, own)
+            if problems:
+                raise ValueError(f"{name}: {problems[0]}")
+            if bindings.get(name) is None:
+                raise ValueError(f"{name} has not been found on the network yet")
+            targets.append({"point": found[hold["point"]], "where": bindings[name]})
+        if not targets:
+            raise ValueError("choose at least one controller")
+        self.group.start(job.path.stem, hold, targets)
+        return self.group.status()
+
+    def _group_stop(self, _body: dict) -> dict:
+        self.group.stop(wait=0.5)
+        return self.group.status()
 
     # Issues
 
@@ -876,6 +986,7 @@ class JobApi:
             raise ValueError("name the snapshot, such as Before changes")
         if self.runner.running():
             raise ValueError("wait for the functional test to finish, or the snapshot would record what it commands")
+        self._no_group_running()
         wanted = {str(c) for c in body["controllers"]}
         targets = [{"controller": c["name"], "where": c["binding"]} for c in self.state(job)["controllers"] if c["name"] in wanted]
         missing = next((t["controller"] for t in targets if t["where"] is None), None)
@@ -934,7 +1045,7 @@ class JobApi:
             bindings = {n: self._current_binding(state["meta"], n, ids) for n, ids in controller_instances(points).items()}
             overridden = sum(
                 bool(p["address"] and bindings[p["controller"]] and self._our_override(p, bindings[p["controller"]])) for p in points)
-        return summary(points, tests, state["issues"], overridden, self._startup(state, points)[1])
+        return summary(points, tests, state["issues"], overridden, self._startup(state, points)[1], self._flows(state, points))
 
     @staticmethod
     def _report_save(body: dict) -> dict:
@@ -950,7 +1061,7 @@ class JobApi:
         if now["outstanding"] and not body.get("confirm"):
             raise NeedsConfirm(f"Still outstanding: {', '.join(now['outstanding'])}. Record the sign-off anyway?")
         return {"id": job.add_signoff({
-            **given, "summary": signoff_text(now), "fingerprint": fingerprint(points, tests, state["issues"], self._startup(state, points)[1])})}
+            **given, "summary": signoff_text(now), "fingerprint": fingerprint(points, tests, state["issues"], self._startup(state, points)[1], self._flows(state, points))})}
 
     @staticmethod
     def _signoff_withdraw(body: dict) -> dict:
@@ -966,10 +1077,11 @@ class JobApi:
         compare = self._compare_snapshots(job, *pair) if set(pair) <= have and pair[0] != pair[1] else None
         listed = {t["id"] for t in state["trends"]}
         units, startup = self._startup(state, points)
+        flows = self._flows(state, points)
         return render_job_report({
             "name": state["meta"]["name"], "revision": state["meta"]["revision"], "details": details,
             "generated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             "points": points, "tests": tests, "runs": {r["id"]: r for r in state["runs"]}, "issues": state["issues"],
-            "summary": self._summary(state, points, tests), "fingerprint": fingerprint(points, tests, state["issues"], startup),
-            "units": units, "startup": startup, "compare": compare, "trends": [job.trend(t) for t in details["trends"] if t in listed], "signoffs": state["signoffs"],
+            "summary": self._summary(state, points, tests), "fingerprint": fingerprint(points, tests, state["issues"], startup, flows),
+            "flows": flows, "units": units, "startup": startup, "compare": compare, "trends": [job.trend(t) for t in details["trends"] if t in listed], "signoffs": state["signoffs"],
         })

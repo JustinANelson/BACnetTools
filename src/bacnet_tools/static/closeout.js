@@ -55,6 +55,9 @@ function issueSource(i) {
     const p = job.points.find(x => x.id === id);
     return p && button("Check point", () => { ctrl = p.controller; showTab("checkout"); render(); openPoint(p); });
   }
+  if (kind === "balance") {
+    return job.flows.some(f => f.controller === i.controller) && button("Go to balancing", () => { box = i.controller; showTab("balance"); renderBalance(); });
+  }
   if (kind === "startup") {
     return job.units.some(u => u.name === i.controller) && button("Go to startup", () => {
       units = new Set([i.controller]);

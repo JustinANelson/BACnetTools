@@ -19,6 +19,7 @@ analysis, client, and virtual-device tooling suite.
 - **Functional Tests (startup and Cx phase 2)**: tests by point name that run on many controllers in turn, with timed checks, questions for the tech, Stop, guaranteed release of what they command, and results kept in the job file.
 - **Closeout (startup and Cx phase 3)**: issues raised and closed by results, before/after snapshots, trends, and a printable commissioning report with sign-off.
 - **Vendor handoff (roadmap phase 4)**: EDE import, points lists read from live controllers, startup checklists for every unit, and a model and firmware inventory.
+- **Air balancing (roadmap phase 5)**: design airflows, measured results with a flow factor suggestion, a balancing report, and timed group commands that are always released.
 
 ## Planned
 See [ROADMAP.md](ROADMAP.md) for the next phases and how they compare with OEM and commissioning tools.

@@ -20,7 +20,7 @@ flowchart TD
 ```
 
 ## Directory Layout
-- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`, `functest`, `issues`, `trend`, `cxreport`, `ede`, `startup`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `ledger_store`, `job_store`, `job_api`, `functest_runner`, `recorder`, `checklist_runner`, `shell`, `doctor`)
+- `src/bacnet_tools/` - shared pure core (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`, `functest`, `issues`, `trend`, `cxreport`, `ede`, `startup`, `balance`) + unified adapters (`pcapio`, `web`, `cli`, `profiles`, `ledger_store`, `job_store`, `job_api`, `functest_runner`, `group_runner`, `recorder`, `checklist_runner`, `shell`, `doctor`)
 - `src/bacnet_tools/mstp/` - BACnet MS/TP protocol, analysis, simulator, and serial adapters
 - `src/bacnet_tools/bip/` - BACnet/IP BVLC protocol, analysis, simulator, UDP client, and live adapters
 - `src/bacnet_tools/siemens/` - Siemens APOGEE P1 (FLN) & P2 (BLN/ALN) protocol modules and adapters
@@ -28,7 +28,7 @@ flowchart TD
 - `scripts/` - verification gate (`check.py`) and portable zipapp builder (`build_zipapp.py`)
 
 ## Module Boundary Rules
-1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`, `functest`, `issues`, `trend`, `cxreport`, `ede`, `startup`, `mstp/{crc,cobs,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,foreign,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
+1. Pure domain modules (`bacnet`, `vendors`, `decode`, `device`, `html_report`, `snapshot`, `ledger`, `topology`, `checklist`, `pointlist`, `functest`, `issues`, `trend`, `cxreport`, `ede`, `startup`, `balance`, `mstp/{crc,cobs,frames,framer,mstp_node,analysis,compare,report,monitor,sim,scenarios}`, `bip/{bvlc,foreign,analysis,compare,report,monitor,sim,scenarios}`, `siemens/{p1,p2}`) must not import `os`, `sys`, `socket`, `serial`, `time`, `datetime`, `pathlib`, `subprocess`, or any adapter/CLI module.
 2. Only `mstp/sim.py` and `bip/sim.py` may import `random`, and they must use `random.Random(cfg.seed)`.
 3. Cross-boundary data uses plain dataclasses (`MstpFrame`, `BipPacket`, `OverrideEntry`) or JSON-compatible dicts.
 4. Rules 1-2 are enforced by `tests/test_integration.py::ArchitectureTests`.
@@ -43,6 +43,7 @@ flowchart TD
 6. **Functional tests**: `functest.py` holds the step rules and decides when a result is stale; `functest_runner.py` runs one queue at a time on the server, so a test does not depend on the browser staying open. Commands and releases go through the same guarded `JobApi` methods as the checkout buttons. A run starts only if its points are free at priority 8, so everything in the ledger for them afterwards is its own to release. It releases on every way out, including Release All and `server_close`. If a release fails, the run says so, the queue ends, and the ledger entry stays.
 7. **Closing out a job**: `issues.py` decides what a result does to its issue, and `job_store.py` applies that in the same transaction as the result. `recorder.py` takes snapshots and trends in the background; it only reads, and saves each controller or reading as it arrives. A missed reading is stored as blank and drawn as a gap. A snapshot and a functional test cannot run together. `cxreport.py` builds the report as one escaped, self-contained page. A sign-off stores a fingerprint of the results, tests and issues, so the report can say if the job changed afterwards. It is a record, not an electronic signature.
 8. **Vendor handoff**: `ede.py` turns an EDE file into ordinary points list rows, so it goes through the same preview and revision rules as any list. A device already in the job keeps its name there. Adding a controller from the network only reads it. `startup.py` holds the checklist rules; marks are only ever added, items keep their id when reworded, and a problem raises an issue in the same transaction.
+9. **Balancing and group commands**: `balance.py` judges airflows and works out the corrected flow factor; the program only reads the factor and never writes it. `group_runner.py` holds a point on many controllers through the same guarded, tracked write as every other command. It skips points that are already overridden, and releases what it commanded on time-out, Stop, Release All or shutdown. It cannot overlap a functional test or a snapshot.
 
 ## Shared Protocol Rules
 1. **Device walks**: `device.walk_objects` holds the batching and fallback rules; `bip/client.py` and `mstp/live.py` only supply the functions that send one request.

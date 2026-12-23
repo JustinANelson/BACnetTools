@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every point a test commands is released when it ends, fails, is stopped, or the program closes normally. A test does not start if a point it commands is already overridden at priority 8.
 - Test results are kept in the job file with every step, and show **Retest** after the steps, addresses or units change. CSV exports for current results and full history.
 
+- **Air balancing** in Point Checkout: enter design airflows, drive each VAV box to its maximum or minimum, and record what you measured. Results are judged against the design and the controller's own reading, with a suggested flow factor. As-found and final results go in the report and a CSV.
+- **Group commands**: hold the same point at one value on many controllers for a limited time. Everything is released when the time is up, when you stop it, or when the program closes.
 - **Startup checklists** in Point Checkout: track each unit from installation to handoff, including work done in the manufacturer's tool. Mark one unit or many at once, limit a checklist to an equipment type, include equipment with no points, and copy checklists between jobs. A problem raises an issue.
 - **EDE import**: the points list import reads EDE files exported from vendor tools, and translates object types and units.
 - **Points lists from live controllers**: controllers found on the network but missing from the list can be added with their points.

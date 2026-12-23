@@ -14,6 +14,7 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
+from .balance import TARGETS, clean_setup, make_result
 from .issues import change_issue, follow_outcome
 from .pointlist import format_address
 from .profiles import _slug, data_root
@@ -40,6 +41,7 @@ _ADDED_TABLES = (
     "CREATE TABLE IF NOT EXISTS signoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS checklists (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS marks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS flows (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
 )
 
 
@@ -166,7 +168,7 @@ class Job:
                 "meta": self._meta(db), "points": self._points(db), "results": self._results(db),
                 "revisions": [json.loads(r[0]) for r in db.execute("SELECT data FROM revisions ORDER BY rev DESC")],
                 "tests": self._rows(db, "tests"), "runs": self._rows(db, "runs"),
-                **{t: self._rows(db, t) for t in ("issues", "snapshots", "trends", "signoffs", "checklists", "marks")},
+                **{t: self._rows(db, t) for t in ("issues", "snapshots", "trends", "signoffs", "checklists", "marks", "flows")},
             }
 
     def plan(self, make_plan: Callable[[list[dict], set[str]], dict]) -> dict:
@@ -373,6 +375,32 @@ class Job:
             devices[controller] = {**(old if old.get("instance") == device["instance"] else {}), **device, "ts": _now()}
             self._set(db, devices=devices)
             return devices[controller]
+
+    # Balancing
+
+    def save_balance_setup(self, setup: dict) -> None:
+        with self._open(write=True) as db:
+            self._set(db, balance_setup=setup)
+
+    def save_designs(self, designs: dict[str, dict]) -> None:
+        """Set design airflows. Controllers that are not given keep theirs."""
+        with self._open(write=True) as db:
+            self._set(db, designs={**self._meta(db).get("designs", {}), **designs})
+
+    def add_flow(self, controller: str, raw: dict, initials: str) -> dict:
+        """Record a measured airflow. One outside the tolerance raises an issue, and a good one closes it."""
+        with self._open(write=True) as db:
+            meta = self._meta(db)
+            design = meta.get("designs", {}).get(controller, {})
+            if raw.get("design") != design.get(str(raw.get("target"))):
+                raise JobError(f"the design airflow for {controller} was changed, so check it and measure again")
+            result = make_result(clean_setup(meta.get("balance_setup", {})), design, raw)
+            saved = {**result, "controller": controller, "initials": initials, "ts": _now()}
+            row_id = self._put(db, "flows", saved)
+            self._follow(db, key=f"balance:{result['target']}:{controller}", controller=controller,
+                         what=f"{TARGETS[result['target']]} airflow", outcome=result["outcome"],
+                         note="; ".join(x for x in (result["detail"], result["note"]) if x), initials=initials, ts=saved["ts"])
+            return {**saved, "id": row_id}
 
     # Snapshots and trends
 

@@ -22,8 +22,8 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 | EDE import and lists built from live controllers | EDE is a common export between vendors | Done |
 | Startup checklists and status for each unit | CxAlloy TQ, Facility Grid, ABT Go | Done |
 | Device inventory: model, firmware, online | Every OEM tool | Done |
-| VAV air balancing and balancing report | JCI, Schneider and Trane balancing tools | Phase 5 |
-| Actions on many units at once, such as all dampers open | Distech XpressNetwork Utility, Trane balance mode | Phase 5 |
+| VAV air balancing and balancing report | JCI, Schneider and Trane balancing tools | Done; the flow factor is changed in the vendor's tool |
+| Actions on many units at once, such as all dampers open | Distech XpressNetwork Utility, Trane balance mode | Done for commands |
 | Photos and files on issues and checks | CxAlloy TQ, ABT Go | Phase 6 |
 | Several techs on one job, phones and tablets | All Cx software | Phase 6 |
 | Sensor offsets and setpoint schedules applied from a list | OEM tools | Phase 7 |
@@ -34,7 +34,7 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 ## Phases
 - **Phase 4, vendor handoff and startup (done)**: import EDE files; read a list from live controllers; startup checklists for every
   unit, including equipment with no BACnet points; model and firmware inventory that points out odd ones.
-- **Phase 5, balancing**: design and measured airflow at minimum and maximum, the correction for the flow factor, a balancing
+- **Phase 5, balancing (done)**: design and measured airflow at minimum and maximum, the correction for the flow factor, a balancing
   report, and group commands that are always released.
 - **Phase 6, teams**: photos and files, merging job files from several techs, and a protected way to use the pages from a
   phone or tablet on site.

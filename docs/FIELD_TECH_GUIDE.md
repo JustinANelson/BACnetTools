@@ -40,6 +40,16 @@ Keep the program open while a test runs. If the computer loses power or the netw
 
 Loading applications, firmware and addresses still needs the vendor's tool.
 
+**Balancing VAV boxes:**
+
+1. Under **Balancing**, choose **Points and tolerance** and pick the airflow reading, the airflow setpoint and the flow factor. Check the controller's manual for which way the factor works.
+2. Choose **Design airflows** and paste the schedule: controller, cooling maximum, minimum, heating maximum.
+3. Open a box, choose **Drive to** its design airflow, and wait for the reading to settle. Measure with the hood, enter the result, then **Record**.
+4. If the controller disagrees with the hood, a new flow factor is suggested. Change it in the vendor's tool, then measure again. BACnetTools never changes the factor.
+5. Choose **Release to automatic** when the box is done.
+
+**Group command** holds one point on many boxes, such as every damper open. Check that the fan and ductwork can take it first. It is released when the time is up, but only while the program is open and the computer is awake.
+
 **Finishing a job:**
 
 - **Issues** lists everything that failed. Passing the point or test closes its issue. Add your own for things like missing access, and use **Assigned to** for whoever has to fix it.
