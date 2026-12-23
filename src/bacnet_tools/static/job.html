@@ -26,7 +26,8 @@ try {
     <button type="button" class="nav-btn" data-tab="startup">Startup</button>
     <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
     <button type="button" class="nav-btn" data-tab="tests">Tests</button>
-    <button type="button" class="nav-btn" data-tab="balance">Air balancing</button>
+    <button type="button" class="nav-btn" data-tab="vav">VAV tests</button>
+    <button type="button" class="nav-btn" data-tab="balance">Balancing</button>
     <button type="button" class="nav-btn" data-tab="group">Group control</button>
     <button type="button" class="nav-btn" data-tab="issues" id="tab-issues-btn">Issues</button>
     <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
@@ -57,6 +58,11 @@ try {
 <div id="group-bar" class="override-bar run-bar" role="status" hidden>
   <span id="group-text"></span>
   <button type="button" id="group-stop" class="btn-danger">Release them now</button>
+</div>
+
+<div id="vav-bar" class="override-bar run-bar" role="status" hidden>
+  <span id="vav-text"></span>
+  <button type="button" id="vav-stop" class="btn-danger">Stop and release</button>
 </div>
 </div>
 
@@ -143,12 +149,36 @@ try {
       <div class="scroll" id="box-list"></div>
       <div class="pad stack-gap">
         <button type="button" id="balance-designs">Design airflows</button>
-        <button type="button" id="balance-setup">Points and tolerance</button>
+        <button type="button" id="balance-setup">Tolerance and flow factor</button>
         <a class="btn" id="dl-balance">Balancing CSV</a>
       </div>
     </aside>
     <div class="stack-gap">
       <div class="card pad stack-gap" id="box-card"></div>
+    </div>
+  </section>
+
+  <section id="tab-vav" hidden>
+    <form class="card pad stack-gap" id="vav-form">
+      <h2>Automatic VAV tests</h2>
+      <p class="muted flat">Drives each damper open and closed and checks its position and airflow, then checks that the box holds its own airflow setpoint in automatic. Then opens the reheat valve with air flowing and checks that the discharge air warms up, and cools again once the valve closes. Every box is released afterwards, and a failure is added to issues.</p>
+      <div class="row-gap">
+        <label class="row-gap"><input type="checkbox" id="vav-damper"> Damper</label>
+        <label class="row-gap"><input type="checkbox" id="vav-reheat"> Reheat valve</label>
+        <button class="btn-primary big" id="vav-go">Test</button>
+      </div>
+      <details><summary>Limits</summary><div class="form-grid" id="vav-limits"></div></details>
+      <p class="note bad" id="vav-error" hidden></p>
+    </form>
+    <div class="card">
+      <div class="card-head row-between">
+        <div class="row-gap"><input type="text" id="vav-search" placeholder="Search boxes" aria-label="Search boxes"><span class="muted" id="vav-count"></span></div>
+        <div class="row-gap"><button type="button" id="vav-todo">Select not passed</button><button type="button" id="vav-tags">Match points</button><a class="btn" id="dl-vav">Results CSV</a></div>
+      </div>
+      <div class="scroll"><table class="box-table vav-table">
+        <thead><tr><th><input type="checkbox" id="vav-all" aria-label="Select all boxes shown"></th><th>Box</th><th>Damper</th><th>Reheat valve</th></tr></thead>
+        <tbody id="vav-rows"></tbody>
+      </table></div>
     </div>
   </section>
 
@@ -167,7 +197,7 @@ try {
     <div class="card">
       <div class="card-head row-between">
         <div class="row-gap"><input type="text" id="group-search" placeholder="Search boxes" aria-label="Search boxes"><span class="muted" id="group-count"></span></div>
-        <div class="row-gap"><span class="muted" id="group-time"></span><button type="button" id="group-columns">Choose points</button></div>
+        <div class="row-gap"><span class="muted" id="group-time"></span><button type="button" id="group-tags">Match points</button></div>
       </div>
       <div class="scroll"><table class="box-table">
         <thead id="group-head"></thead>
@@ -371,5 +401,6 @@ try {
 <script src="/startup.js"></script>
 <script src="/balance.js"></script>
 <script src="/group.js"></script>
+<script src="/vav.js"></script>
 </body>
 </html>

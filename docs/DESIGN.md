@@ -21,6 +21,8 @@ analysis, client, and virtual-device tooling suite.
 - **Vendor handoff (roadmap phase 4)**: EDE import, points lists read from live controllers, startup checklists for every unit, and a model and firmware inventory.
 - **Air balancing (roadmap phase 5)**: design airflows, measured results with a flow factor suggestion, a balancing report, and timed group commands that are always released.
 - **Group control**: live table of dampers, airflow, heating valves and temperatures on every box, with several timed commands held together.
+- **Generic points**: vendor point names matched to an editable, Haystack-style list, from suggestions, by hand, or from an LLM reply the tech approves.
+- **Automatic VAV tests**: damper and reheat valve tests on many boxes, judged against adjustable limits and each box's own airflow setpoint, with issues, a report section and a CSV.
 
 ## Planned
 See [ROADMAP.md](ROADMAP.md) for the next phases and how they compare with OEM and commissioning tools.

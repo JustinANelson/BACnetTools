@@ -283,6 +283,21 @@ class RunTests(JobCase):
         self.load(self.slug, self.TEXT.replace("V1,77,Zone_Temp,AI-1", "V1,77,Zone_Temp,AI-9"))
         self.assertEqual(status(), "retest")
 
+    def test_marking_by_hand(self):
+        tid = self.save(check("No such point", "at_least", 1))  # it cannot be run, but it can still be marked
+        mark = {"job": self.slug, "test": tid, "text": self.row_of(tid)["text"], "controller": "V1", "outcome": "fail",
+                "note": "smoke damper shut", "initials": "JN"}
+        for bad in ({"note": ""}, {"initials": ""}, {"outcome": "stopped"}, {"controller": "V9"}, {"text": ["other"]}):
+            with self.assertRaises(ValueError):
+                self.post("/api/job/test/mark", **{**mark, **bad})
+        self.post("/api/job/test/mark", **mark)
+        self.assertEqual([i["status"] for i in self.state(self.slug)["issues"]], ["open"])
+        self.post("/api/job/test/mark", **{**mark, "outcome": "pass", "note": "watched it work"})
+        row = self.row_of(tid)["controllers"][0]
+        self.assertEqual((row["status"], row["last"]["manual"], row["last"]["detail"]), ("pass", True, "Marked by hand: watched it work"))
+        self.assertEqual([i["status"] for i in self.state(self.slug)["issues"]], ["closed"])
+        self.assertIn("Checked by the tech", self.api.get("/api/job/runs.csv", {"job": [self.slug]})[0])
+
     def test_manage_and_copy_between_jobs(self):
         tid = self.save(ask())
         with self.assertRaisesRegex(ValueError, "already a test"):

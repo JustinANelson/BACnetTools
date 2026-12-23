@@ -26,7 +26,7 @@ function shownBoxes() {
   return linkedBoxes().filter(b => !q || b.name.toLowerCase().includes(q));
 }
 const chosenBoxes = () => shownBoxes().filter(b => !boxOff.has(b.name));
-const roles = () => Object.keys(job.boxes.titles).filter(r => job.boxes.columns[r]);
+const roles = () => Object.keys(job.boxes.titles).filter(r => job.boxes.rows.some(b => b.points[r]));
 
 function renderGroup() {
   renderGroupPoints();
@@ -37,18 +37,27 @@ function renderGroup() {
 // --- Command bar ---
 function renderGroupPoints() {
   const was = $("group-point").value;
-  const { columns, titles, commands } = job.boxes;
-  const main = commands.filter(r => columns[r]);
-  const others = pointNames(p => job.command_types.includes(p.obj_type)).filter(([n]) => !main.some(r => columns[r] === n));
+  const { rows, titles, commands } = job.boxes;
+  const main = commands.filter(r => rows.some(b => b.points[r]));
+  const taken = new Set(rows.flatMap(b => main.map(r => b.points[r]?.id)));
+  const others = pointNames(p => job.command_types.includes(p.obj_type) && !taken.has(p.id));
   $("group-point").replaceChildren(
-    ...main.map(r => el("option", { value: columns[r] }, titles[r])),
+    ...main.map(r => el("option", { value: `role:${r}` }, titles[r])),
     ...(others.length ? [el("optgroup", { label: "Other points" }, ...others.map(([n, count]) => el("option", { value: n }, `${n} (${count})`)))] : []));
   if ([...$("group-point").options].some(o => o.value === was)) $("group-point").value = was;
   renderQuick();
 }
-const groupPoint = name => job.points.filter(p => p.controller === name && p.address && genericName(p) === $("group-point").value)[0];
+// A tag finds each box's own point, whatever its vendor calls it
+const groupRole = () => $("group-point").value.startsWith("role:") ? $("group-point").value.slice(5) : "";
+const groupLabel = () => job.boxes.titles[groupRole()] ?? $("group-point").value;
+function groupPoint(name) {
+  const role = groupRole();
+  if (!role) return job.points.find(p => p.controller === name && p.address && genericName(p) === $("group-point").value);
+  const id = job.boxes.rows.find(b => b.name === name)?.points[role]?.id;
+  return id && job.points.find(p => p.id === id);
+}
 function renderQuick() {
-  const sample = job.points.find(p => p.address && genericName(p) === $("group-point").value);
+  const sample = job.controllers.map(c => groupPoint(c.name)).find(Boolean);
   const set = (label, v) => button(label, () => { $("group-value").value = v; });
   const binary = sample && ["BO", "BV"].includes(sample.obj_type);
   $("group-quick").replaceChildren(...(!sample ? [] : binary ? [set("Off (0)", 0), set("On (1)", 1)] : sample.units === "%" ? [0, 50, 100].map(v => set(`${v}%`, v)) : []));
@@ -59,11 +68,11 @@ $("group-point").onchange = renderQuick;
 function renderChosen() {
   const chosen = chosenBoxes(), fits = chosen.filter(b => groupPoint(b.name));
   const flows = chosen.map(b => readings[b.name]?.values?.flow?.value).filter(v => typeof v === "number");
-  const units = job.points.find(p => genericName(p) === job.boxes.columns.flow)?.units || "";
+  const units = job.boxes.rows.find(b => b.points.flow)?.points.flow.units || "";
   $("group-count").textContent = `${chosen.length} of ${linkedBoxes().length} boxes selected` + (flows.length ? `, total airflow ${Math.round(flows.reduce((a, b) => a + b, 0) * 100) / 100} ${units}` : "");
   $("group-go").textContent = `Command ${fits.length}`;
   $("group-go").disabled = !fits.length || hold.stopping;
-  const held = heldHere().filter(i => i.point === $("group-point").value && chosen.some(b => b.name === i.controller));
+  const held = heldHere().filter(i => i.point === groupLabel() && chosen.some(b => b.name === i.controller));
   $("group-release").textContent = held.length ? `Release ${held.length}` : "Release";
   $("group-release").disabled = !held.length || hold.stopping;
 }
@@ -107,7 +116,7 @@ function renderBoxTable() {
     return row;
   }));
   if (!shown.length) {
-    const text = !job.boxes.rows.length ? "No boxes have these points. Use Choose points to pick them." : !linkedBoxes().length ? "Find the controllers on the network first, under Controllers." : "Nothing to show.";
+    const text = !job.boxes.rows.length ? "No boxes have these points. Use Match points to pick them." : !linkedBoxes().length ? "Find the controllers on the network first, under Controllers." : "Nothing to show.";
     $("group-rows").append(el("tr", {}, el("td", { colSpan: cols.length + 2, cls: "muted" }, text)));
   }
   for (const b of shown) fillBox(b);
@@ -157,24 +166,105 @@ async function watch() {
 }
 document.querySelector("[data-tab=group]").addEventListener("click", watch);
 
-$("group-columns").onclick = () => {
-  const { titles, columns, commands } = job.boxes;
-  const picks = Object.fromEntries(Object.entries(titles).map(([r, title]) => {
-    const names = pointNames(p => commands.includes(r) ? job.command_types.includes(p.obj_type) : ["AI", "AO", "AV"].includes(p.obj_type)).map(([n]) => n);
-    const sel = el("select", {}, el("option", { value: "" }, "(none)"), ...[...new Set([columns[r], ...names].filter(Boolean))].map(n => el("option", { value: n }, n)));
-    sel.value = columns[r];
-    return [r, [title, sel]];
-  }));
-  openDialog("Points on each box", [
-    el("p", { cls: "muted flat" }, "Choose the point for each column. Boxes without a point show a dash."),
-    el("div", { cls: "form-grid" }, ...Object.values(picks).map(([title, sel]) => field(title, sel))),
-  ], [button("Save", ev => busy(ev.target, async () => {
-    await jobPost("group/columns", { columns: Object.fromEntries(Object.entries(picks).map(([r, [, sel]]) => [r, sel.value])) });
+// --- Matching vendor point names to the generic points ---
+$("group-tags").onclick = () => editTags();
+function editTags() {
+  const { names, tags, rows } = job.boxes;
+  const picked = new Map(); // name -> new match, only where the tech or the LLM changed it
+  const fromLlm = new Set();
+  const now = n => picked.has(n.name) ? picked.get(n.name) : n.by_hand ? n.role : null;
+  const search = el("input", { type: "text", placeholder: "Search names", ariaLabel: "Search point names", oninput: () => draw() });
+  const body = el("tbody"), more = el("p", { cls: "muted flat" });
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const shown = names.filter(n => !q || `${n.name} ${n.description} ${n.example}`.toLowerCase().includes(q));
+    shown.sort((a, b) => fromLlm.has(b.name) - fromLlm.has(a.name)); // what has to be checked comes first
+    body.replaceChildren(...shown.slice(0, 150).map(n => {
+      const sel = el("select", { ariaLabel: `Generic point for ${n.name}`, onchange: () => { picked.set(n.name, sel.value === "auto" ? null : sel.value); fromLlm.delete(n.name); mark.hidden = true; } },
+        el("option", { value: "auto" }, n.suggested ? `Suggested: ${tags[n.suggested][0]}` : "No suggestion"), el("option", { value: "" }, "Not used"),
+        ...Object.entries(tags).map(([r, [title, words]]) => el("option", { value: r }, `${title} (${words})`)));
+      sel.value = now(n) ?? "auto";
+      const mark = el("div", { cls: "muted", hidden: !fromLlm.has(n.name) }, "From the LLM, check it");
+      const spare = n.role && n.used < n.count ? `, but ${n.count - n.used} use another point for this` : "";
+      return el("tr", {}, el("td", {}, el("b", {}, n.name), el("div", { cls: "muted" }, [n.types.join(", "), n.units, n.description].filter(Boolean).join(", "))),
+        el("td", {}, `${n.count}`, el("div", { cls: "muted" }, `such as ${n.example}${spare}`)), el("td", {}, sel, mark));
+    }));
+    more.textContent = shown.length > 150 ? `Showing 150 of ${shown.length} names. Search to find the others.` : "";
+  };
+  draw();
+  const vavs = rows.filter(b => b.points.damper || b.points.flow);
+  const gaps = ["damper", "flow", "flow_sp", "discharge"].map(r => [r, vavs.filter(b => !b.points[r]).map(b => b.name)]).filter(([, l]) => l.length)
+    .map(([r, l]) => el("li", {}, `${tags[r][0]}: missing on ${l.length} of ${vavs.length} boxes, such as ${l.slice(0, 3).join(", ")}`));
+  const none = job.controllers.map(c => c.name).filter(n => !rows.some(b => b.name === n));
+  if (none.length) gaps.unshift(el("li", {}, `${none.length} of ${job.controllers.length} controllers have no matches yet, such as ${none.slice(0, 3).join(", ")}`));
+  openDialog("Match points", [
+    el("p", { cls: "muted flat" }, "Match each vendor's point names to your generic points. Match a name once and every controller with that name follows. Check the suggestions before you command anything."),
+    gaps.length ? el("ul", { cls: "note warn" }, ...gaps) : null,
+    llmPass(matches => {
+      for (const [name, role] of Object.entries(matches)) { picked.set(name, role); fromLlm.add(name); }
+      search.value = "";
+      draw();
+    }),
+    search,
+    el("div", { cls: "scroll tag-scroll" }, el("table", { cls: "match-table" }, el("thead", {}, el("tr", {}, ...["Point name", "Controllers", "Generic point"].map(x => el("th", {}, x)))), body)), more,
+  ].filter(Boolean), [button("Edit generic points", () => {
+    if (picked.size && !confirm("Leave without saving these matches?")) return;
+    $("dlg").close();
+    editGeneric();
+  }), button("Save", ev => busy(ev.target, async () => {
+    if (picked.size) await jobPost("tags", { tags: Object.fromEntries(picked) });
     $("dlg").close();
     readings = {};
+    boxView = null;
     await refresh();
   }), "btn-primary")]);
-};
+}
+
+// The tech carries the text to an LLM and back, so this works with any of them and sends nothing itself
+function llmPass(use) {
+  const ask = el("textarea", { rows: 5, readOnly: true, ariaLabel: "Text for the LLM" });
+  const reply = el("textarea", { rows: 4, placeholder: "Paste the LLM's whole reply here", ariaLabel: "The LLM's reply" });
+  const result = el("div");
+  const box = el("details", { cls: "adv-box llm-pass" }, el("summary", {}, "Get a first pass from an LLM"),
+    el("p", { cls: "muted flat" }, "Copy this text into an LLM you are allowed to use, then paste its reply below. The text holds this job's point names and descriptions. This tool does not send it anywhere."),
+    ask, el("div", { cls: "row-gap" }, button("Copy text", async () => {
+      ask.select();
+      try { await navigator.clipboard.writeText(ask.value); toast("Copied", "ok"); } catch { toast("Press Ctrl+C to copy the selected text", "warn"); }
+    })), reply,
+    el("div", { cls: "row-gap" }, button("Use reply", ev => busy(ev.target, async () => {
+      const { matches, left_out } = await jobPost("tags/reply", { text: reply.value });
+      const count = Object.keys(matches).length;
+      use(matches);
+      result.replaceChildren(el("p", { cls: "note" }, `${count} ${count === 1 ? "match" : "matches"} filled in below. Check them, then save.`),
+        ...(left_out.length ? [el("ul", { cls: "note warn" }, ...left_out.slice(0, 10).map(x => el("li", {}, x)), left_out.length > 10 ? el("li", {}, `and ${left_out.length - 10} more left out`) : null)] : []));
+    }))), result);
+  box.ontoggle = () => { if (box.open && !ask.value) busy(ask, async () => { ask.value = (await jobPost("tags/ask", {})).text; }); };
+  return box;
+}
+
+function editGeneric() {
+  const { tags, built_in } = job.boxes;
+  const rows = [], body = el("tbody");
+  const add = (key, title, words) => {
+    const row = { key, title: el("input", { type: "text", value: title, maxLength: 60, ariaLabel: "Name" }), tags: el("input", { type: "text", value: words, maxLength: 100, ariaLabel: "Tags", placeholder: "zone air temp sp" }) };
+    const line = el("tr", {}, el("td", {}, row.title), el("td", {}, row.tags),
+      el("td", {}, built_in.includes(key) ? el("span", { cls: "muted" }, "Used by the tests") : button("Remove", () => { rows.splice(rows.indexOf(row), 1); line.remove(); })));
+    rows.push(row);
+    body.append(line);
+    return row;
+  };
+  for (const [key, [title, words]] of Object.entries(tags)) add(key, title, words);
+  openDialog("Generic points", [
+    el("p", { cls: "muted flat" }, "The list that vendor point names are matched to, with Haystack-style tags. Points you add get their own column in group control, and can be commanded there if their tags include cmd."),
+    el("div", { cls: "scroll tag-scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Name", "Tags", ""].map(x => el("th", {}, x)))), body)),
+    el("div", {}, button("Add a point", () => add("", "", "").title.focus())),
+  ], [button("Save", ev => busy(ev.target, async () => {
+    await jobPost("tags/generic", { points: rows.map(r => ({ key: r.key, title: r.title.value, tags: r.tags.value })) });
+    $("dlg").close();
+    await refresh();
+    editTags();
+  }), "btn-primary")]);
+}
 
 // --- What is held ---
 const timeLeft = s => s > 90 ? `${Math.ceil(s / 60)} min left` : `${s} s left`;

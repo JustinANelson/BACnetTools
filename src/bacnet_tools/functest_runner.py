@@ -28,7 +28,46 @@ class CheckFailed(Exception):
     pass
 
 
-class TestRunner:
+class PointWork:
+    """Careful point handling shared by everything that tests a controller. `self.ops` is the JobApi."""
+
+    def _check_free(self, point: dict, where: dict) -> None:
+        obj = self.ops.inspect_point(point, where)
+        if obj["priority_array"] is None:
+            raise ValueError(f"{point['name']} has no priority array, so a command could not be released")
+        if obj["priority_8"] is not None:
+            raise ValueError(f"{point['name']} is already overridden at priority 8. Release it before testing")
+
+    def _reading(self, point: dict, where: dict) -> float:
+        """A live value that can be trusted: a faulted or out-of-service point proves nothing."""
+        obj = self.ops.inspect_point(point, where)
+        if (obj.get("status_flags") or {}).get("fault"):
+            raise ValueError(f"{point['name']} is in fault")
+        if obj.get("out_of_service"):
+            raise ValueError(f"{point['name']} is out of service, so its value is not live")
+        value = obj["present_value"]
+        if not isinstance(value, (int, float)):
+            raise ValueError(f"{point['name']} read {value!r}, which is not a number")
+        return float(f"{float(value):.7g}")
+
+    def _release_all(self, commanded: list[dict], where: dict) -> list[str]:
+        """Release in reverse order. Returns the points that could not be released."""
+        stuck = []
+        for p in reversed(commanded):
+            for attempt in range(RELEASE_TRIES):
+                try:
+                    if self.ops.has_override(p, where):
+                        self.ops.release_point(p, where)
+                    break
+                except Exception:
+                    if attempt < RELEASE_TRIES - 1:
+                        time.sleep(0.5)
+            else:
+                stuck.append(f"{p['name']} ({format_address(p)})")
+        return stuck
+
+
+class TestRunner(PointWork):
     """One queue of runs at a time. `ops` is the JobApi, which does the guarded reads and writes."""
 
     __test__ = False  # not a unittest case
@@ -162,13 +201,6 @@ class TestRunner:
             detail = f"Still overridden: {', '.join(unreleased)}. {detail}".strip()
         return {"outcome": outcome, "detail": detail, "steps": done, "unreleased": unreleased, "basis": basis(test, found)}
 
-    def _check_free(self, point: dict, where: dict) -> None:
-        obj = self.ops.inspect_point(point, where)
-        if obj["priority_array"] is None:
-            raise ValueError(f"{point['name']} has no priority array, so a command could not be released")
-        if obj["priority_8"] is not None:
-            raise ValueError(f"{point['name']} is already overridden at priority 8. Release it before testing")
-
     def _step(self, step: dict, point: dict | None, t: dict, baselines: dict[str, float]) -> str:
         where, action = t["where"], step["action"]
         if action == "set":
@@ -200,18 +232,6 @@ class TestRunner:
         self._deadline = time.monotonic() + seconds
         if self._stop.wait(seconds):
             raise Stopped
-
-    def _reading(self, point: dict, where: dict) -> float:
-        """A live value that can be trusted: a faulted or out-of-service point proves nothing."""
-        obj = self.ops.inspect_point(point, where)
-        if (obj.get("status_flags") or {}).get("fault"):
-            raise ValueError(f"{point['name']} is in fault")
-        if obj.get("out_of_service"):
-            raise ValueError(f"{point['name']} is out of service, so its value is not live")
-        value = obj["present_value"]
-        if not isinstance(value, (int, float)):
-            raise ValueError(f"{point['name']} read {value!r}, which is not a number")
-        return float(f"{float(value):.7g}")
 
     def _check(self, step: dict, point: dict, where: dict, baseline: float | None) -> str:
         end = time.monotonic() + step["within"]
@@ -245,19 +265,3 @@ class TestRunner:
         if not self._answer["ok"]:
             raise CheckFailed(note or "the tech answered no")
         return note or "yes"
-
-    def _release_all(self, commanded: list[dict], where: dict) -> list[str]:
-        """Release in reverse order. Returns the points that could not be released."""
-        stuck = []
-        for p in reversed(commanded):
-            for attempt in range(RELEASE_TRIES):
-                try:
-                    if self.ops.has_override(p, where):
-                        self.ops.release_point(p, where)
-                    break
-                except Exception:
-                    if attempt < RELEASE_TRIES - 1:
-                        time.sleep(0.5)
-            else:
-                stuck.append(f"{p['name']} ({format_address(p)})")
-        return stuck

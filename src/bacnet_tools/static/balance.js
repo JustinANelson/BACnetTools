@@ -29,13 +29,14 @@ function renderBalance() {
 // --- One box ---
 function renderBox() {
   const card = $("box-card");
-  if (!job.balance_setup.flow || box === null) {
+  const tagged = job.boxes.rows.some(b => b.points.flow);
+  if (!tagged || box === null) {
     clearTimeout(boxTimer);
     boxView = null;
     card.replaceChildren(el("h2", {}, "Air balancing"),
       el("ol", { cls: "step-list" },
-        el("li", {}, "Choose which points hold the airflow, its setpoint and the flow factor. ", button(job.balance_setup.flow ? "Change points" : "Choose points", editSetup, job.balance_setup.flow ? "" : "btn-primary")),
-        el("li", {}, "Enter the design airflows from the schedule. ", button("Enter design airflows", editDesigns, job.balance_setup.flow ? "btn-primary" : "")),
+        el("li", {}, "Check that the airflow, its setpoint and the flow factor are matched. ", button("Match points", () => editTags(), tagged ? "" : "btn-primary")),
+        el("li", {}, "Enter the design airflows from the schedule. ", button("Enter design airflows", editDesigns, tagged ? "btn-primary" : "")),
         el("li", {}, "Drive each box to its design airflow, measure it with a hood, and enter what you measured.")));
     return;
   }
@@ -48,7 +49,7 @@ function renderBox() {
     me.live, me.notes,
     ...rows.map(f => flowCard(me, f)),
     el("div", { cls: "row-gap" }, me.release = button("Release to automatic", ev => busy(ev.target, async () => {
-      const p = me.data.points.setpoint;
+      const p = me.data.points.flow_sp;
       if (await withConfirm("point/release", { point: p.point, address: p.address })) toast("Released to automatic control", "ok");
       await refreshOverrides();
       await readBox(me);
@@ -61,7 +62,7 @@ function flowCard(me, f) {
   const last = f.last;
   const input = me.inputs[f.target] ??= { measured: el("input", { type: "number", min: 0, step: "any", inputMode: "decimal" }), note: text("", { maxLength: 1000 }) };
   const drive = me.drive[f.target] = button(`Drive to ${f.design}`, ev => busy(ev.target, async () => {
-    const p = me.data.points.setpoint;
+    const p = me.data.points.flow_sp;
     const r = await withConfirm("point/command", { point: p.point, address: p.address, value: f.design });
     if (r?.warning) toast(r.warning, "warn");
     await refreshOverrides();
@@ -106,19 +107,20 @@ async function readBox(me) {
 }
 function showBox(me) {
   const p = me.data?.points ?? {};
-  me.live.replaceChildren(...Object.entries(job.balance_words.roles).filter(([role]) => job.balance_setup[role]).map(([role, title]) =>
+  const boxTags = job.boxes.rows.find(b => b.name === me.name)?.points ?? {};
+  me.live.replaceChildren(...Object.entries(job.balance_words.roles).filter(([role]) => role === "flow" || boxTags[role]).map(([role, title]) =>
     el("div", { cls: "hero-val-box" }, el("div", { cls: "card-sub" }, title), el("div", { cls: "live-num" }, p[role] ? `${p[role].value ?? "No reading"} ${p[role].units}` : "..."),
-      role === "setpoint" && p[role]?.ours ? el("div", { cls: "muted" }, "overridden by you") : null)));
+      role === "flow_sp" && p[role]?.ours ? el("div", { cls: "muted" }, "overridden by you") : null)));
   const problems = [me.problem, ...(me.data?.problems ?? [])].filter(Boolean);
   me.notes.className = problems.length ? "note warn" : "";
   me.notes.textContent = problems.join("; ");
   for (const b of Object.values(me.drive)) {
-    b.disabled = !p.setpoint;
-    b.hidden = !job.balance_setup.setpoint;
+    b.disabled = !p.flow_sp?.command;
+    b.hidden = !boxTags.flow_sp;
   }
-  me.release.hidden = !job.balance_setup.setpoint;
-  me.release.disabled = !p.setpoint?.overridden;
-  me.release.classList.toggle("btn-danger", Boolean(p.setpoint?.ours));
+  me.release.hidden = !boxTags.flow_sp;
+  me.release.disabled = !p.flow_sp?.overridden;
+  me.release.classList.toggle("btn-danger", Boolean(p.flow_sp?.ours));
 }
 
 // --- Setup and design airflows ---
@@ -131,25 +133,14 @@ function pointNames(filter = () => true) {
 }
 function editSetup() {
   const s = job.balance_setup;
-  const analog = p => ["AI", "AO", "AV"].includes(p.obj_type);
-  const choose = (role, filter) => {
-    const names = pointNames(filter).map(([n]) => n);
-    const sel = el("select", {}, el("option", { value: "" }, "(none)"), ...[...new Set([s[role], ...names].filter(Boolean))].map(n => el("option", { value: n }, n)));
-    sel.value = s[role];
-    return sel;
-  };
-  const flow = choose("flow", analog), setpoint = choose("setpoint", p => ["AO", "AV"].includes(p.obj_type)), factor = choose("factor", analog);
   const tolerance = el("input", { type: "number", min: 1, max: 50, value: s.tolerance });
   const formula = el("select", {}, ...Object.entries(job.balance_words.formulas).map(([k, v]) => el("option", { value: k }, v)));
   formula.value = s.formula;
   openDialog("Balancing setup", [
-    el("div", { cls: "form-grid" }, field("Airflow reading", flow), field("Airflow setpoint to command (optional)", setpoint),
-      field("Flow factor (optional)", factor), field("Tolerance, percent of design", tolerance)),
-    field("How the controller uses its flow factor", formula),
+    field("Tolerance, percent of design", tolerance), field("How the controller uses its flow factor", formula),
     el("p", { cls: "muted flat" }, "Check the controller's manual for the factor. It is only read, never changed."),
-  ], [button("Save", ev => busy(ev.target, async () => {
-    if (!flow.value) throw new Error("Choose the airflow reading");
-    await jobPost("balance/setup", { setup: { flow: flow.value, setpoint: setpoint.value, factor: factor.value, tolerance: tolerance.value, formula: formula.value } });
+  ], [button("Match points", () => { $("dlg").close(); editTags(); }), button("Save", ev => busy(ev.target, async () => {
+    await jobPost("balance/setup", { setup: { tolerance: tolerance.value, formula: formula.value } });
     $("dlg").close();
     boxView = null;
     await refresh();

@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import math
 
-from .functest import CONTROLLER
-from .pointlist import COMMAND_TYPES, _clean, _csv, _header_key, _key, _number, format_address, parse_table
+from .pointlist import _clean, _csv, _header_key, _key, _number, parse_table
 
 TARGETS = {"max": "Cooling maximum", "min": "Minimum", "heat": "Heating maximum"}
-ROLES = {"flow": "Airflow reading", "setpoint": "Airflow setpoint", "factor": "Flow factor"}
+ROLES = {"flow": "Airflow reading", "flow_sp": "Airflow setpoint", "factor": "Flow factor"}  # tags from boxes.py
 # How a controller uses its factor decides which way to correct it
 FORMULAS = {
     "gain": "A larger factor gives more airflow (factor x signal)",
@@ -21,8 +20,7 @@ FORMULAS = {
 
 
 def clean_setup(raw: dict) -> dict:
-    out: dict = {role: _clean(raw.get(role))[:200] for role in ROLES}
-    out["formula"] = str(raw.get("formula") or "gain")
+    out: dict = {"formula": str(raw.get("formula") or "gain")}
     if out["formula"] not in FORMULAS:
         raise ValueError("choose how the controller uses its flow factor")
     out["tolerance"] = _number(raw.get("tolerance")) if raw.get("tolerance") not in (None, "") else 10
@@ -65,26 +63,6 @@ def parse_designs(text: str, controllers: list[str]) -> dict[str, dict]:
     if not out:
         raise ValueError("enter at least one controller and its airflows")
     return out
-
-
-def find_points(setup: dict, controller: str, points: list[dict]) -> tuple[dict[str, dict], list[str]]:
-    """The points to use on one box: `(points by role, problems)`. Roles left blank in the setup are skipped."""
-    own = {_key(p["name"]): p for p in points}
-    found, problems = {}, []
-    for role, title in ROLES.items():
-        name = setup[role].replace(CONTROLLER, controller)
-        point = own.get(_key(name))
-        if not name:
-            continue
-        if point is None:
-            problems.append(f"no point named {name}")
-        elif not format_address(point):
-            problems.append(f"{name} has no BACnet address")
-        elif role == "setpoint" and point["obj_type"] not in COMMAND_TYPES:
-            problems.append(f"{name} is {format_address(point)}, so it cannot be the {title.lower()}")
-        else:
-            found[role] = point
-    return found, problems
 
 
 def show_flow(value: float | None) -> float | None:

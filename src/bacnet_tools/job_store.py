@@ -19,6 +19,7 @@ from .issues import change_issue, follow_outcome
 from .pointlist import format_address
 from .profiles import _slug, data_root
 from .startup import clean_checklist, mark_key
+from .vavtest import PARTS
 
 SUFFIX = ".bacjob"
 FORMAT_VERSION = 1
@@ -42,6 +43,7 @@ _ADDED_TABLES = (
     "CREATE TABLE IF NOT EXISTS checklists (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS marks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS flows (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vavtests (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
 )
 
 
@@ -168,7 +170,7 @@ class Job:
                 "meta": self._meta(db), "points": self._points(db), "results": self._results(db),
                 "revisions": [json.loads(r[0]) for r in db.execute("SELECT data FROM revisions ORDER BY rev DESC")],
                 "tests": self._rows(db, "tests"), "runs": self._rows(db, "runs"),
-                **{t: self._rows(db, t) for t in ("issues", "snapshots", "trends", "signoffs", "checklists", "marks", "flows")},
+                **{t: self._rows(db, t) for t in ("issues", "snapshots", "trends", "signoffs", "checklists", "marks", "flows", "vavtests")},
             }
 
     def plan(self, make_plan: Callable[[list[dict], set[str]], dict]) -> dict:
@@ -382,9 +384,17 @@ class Job:
         with self._open(write=True) as db:
             self._set(db, balance_setup=setup)
 
-    def save_box_columns(self, columns: dict[str, str]) -> None:
+    def save_tags(self, changes: dict[str, str | None]) -> None:
+        """Tag points by name. None forgets a tag, so the suggestion applies again."""
         with self._open(write=True) as db:
-            self._set(db, box_columns=columns)
+            tags = {**self._meta(db).get("tags", {}), **changes}
+            self._set(db, tags={name: role for name, role in tags.items() if role is not None})
+
+    def save_generic(self, own: dict[str, list[str]], kept: set[str]) -> None:
+        """Change the generic points list. Names matched to a point that is gone go back to their suggestion."""
+        with self._open(write=True) as db:
+            tags = self._meta(db).get("tags", {})
+            self._set(db, generic=own, tags={name: role for name, role in tags.items() if not role or role in kept})
 
     def save_designs(self, designs: dict[str, dict]) -> None:
         """Set design airflows. Controllers that are not given keep theirs."""
@@ -405,6 +415,20 @@ class Job:
                          what=f"{TARGETS[result['target']]} airflow", outcome=result["outcome"],
                          note="; ".join(x for x in (result["detail"], result["note"]) if x), initials=initials, ts=saved["ts"])
             return {**saved, "id": row_id}
+
+    # VAV tests
+
+    def save_vav_settings(self, settings: dict) -> None:
+        with self._open(write=True) as db:
+            self._set(db, vav_settings=settings)
+
+    def add_vav_results(self, results: list[dict]) -> None:
+        """Record the tests of one box. A failed one raises an issue, and passing it closes the issue."""
+        with self._open(write=True) as db:
+            for r in results:
+                self._put(db, "vavtests", r)
+                self._follow(db, key=f"vav:{r['part']}:{r['controller']}", controller=r["controller"], what=PARTS[r["part"]],
+                             outcome=r["outcome"], note=r["detail"], initials=r["initials"], ts=r["ts"])
 
     # Snapshots and trends
 

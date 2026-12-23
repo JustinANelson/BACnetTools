@@ -18,7 +18,6 @@ from .balance import (
     clean_design,
     clean_hold,
     clean_setup,
-    find_points,
     flow_rows,
     parse_designs,
     show_flow,
@@ -34,10 +33,8 @@ from .bip.client import (
     write_property,
 )
 from .bip.foreign import parse_bbmd
-from .boxes import COLUMNS as BOX_COLUMNS
-from .boxes import COMMANDS as BOX_COMMANDS
-from .boxes import box_rows, clean_columns
-from .boxes import guess_columns as guess_box_columns
+from .boxes import TAGS, box_rows, clean_generic, clean_tags, generic_points, llm_prompt, name_rows, read_llm_reply
+from .boxes import commands as box_commands
 from .cxreport import (
     DETAILS,
     SECTIONS,
@@ -117,6 +114,14 @@ from .startup import (
     startup_csv,
 )
 from .trend import clean_trend, clean_value, trend_csv, trend_html
+from .vav_runner import VavTester
+from .vavtest import LIMITS as VAV_LIMITS
+from .vavtest import PARTS as VAV_PARTS
+from .vavtest import basis as vav_basis
+from .vavtest import clean_settings as clean_vav_settings
+from .vavtest import counted as counted_vav
+from .vavtest import problem as vav_problem
+from .vavtest import uses_celsius, vav_csv, vav_rows
 
 PRIORITY = 8
 WILDCARD_INSTANCE = 4194303
@@ -139,14 +144,16 @@ class JobApi:
         self.mgr = mgr
         self.runner = TestRunner(self)
         self.group = GroupHold(self)
+        self.vav = VavTester(self)
         self.snapshots = SnapshotTaker(self)
         self.trends = TrendRecorder(self)
 
     def close(self) -> None:
-        """Stop a running test or group command, and wait while it releases its points."""
-        self.runner.stop()
-        self.group.stop()
-        for worker in (self.runner, self.group):
+        """Stop running tests and group commands, and wait while they release their points."""
+        workers = (self.runner, self.group, self.vav)
+        for worker in workers:
+            worker.stop()
+        for worker in workers:
             if worker.running():
                 worker.stop(wait=30)
 
@@ -170,6 +177,8 @@ class JobApi:
             return self.runner.status(), None
         if path == "/api/job/group/status":
             return self.group.status(), None
+        if path == "/api/job/vav/status":
+            return self.vav.status(), None
         if path == "/api/job/recording":
             return {"snapshot": self.snapshots.status(), "trend": self.trends.status()}, None
         job = Job(q.get("job", [""])[0])
@@ -199,6 +208,8 @@ class JobApi:
             return startup_csv(self._startup(state, points)[1]), f"{slug}-startup.csv"
         if path == "/api/job/balance.csv":
             return balance_csv(self._flows(state, points)), f"{slug}-balancing.csv"
+        if path == "/api/job/vav.csv":
+            return vav_csv(self._vav_rows(state, points)), f"{slug}-vav-tests.csv"
         if path == "/api/job/devices.csv":
             return devices_csv(self._startup(state, points)[0]), f"{slug}-controllers.csv"
         if path == "/api/job/points.csv":
@@ -233,7 +244,7 @@ class JobApi:
                 run = last.get((t["id"], name))
                 rows.append({
                     "name": name, "problems": problems, "status": run_status(run, basis(t, found)),
-                    "last": {k: run[k] for k in ("id", "outcome", "initials", "ts", "detail")} if run else None,
+                    "last": {**{k: run[k] for k in ("id", "outcome", "initials", "ts", "detail")}, "manual": bool(run.get("manual"))} if run else None,
                 })
             out.append({
                 **{k: t[k] for k in ("id", "name", "purpose", "keep_going", "steps")},
@@ -249,12 +260,25 @@ class JobApi:
         return units, cells([c for c in state["checklists"] if c["active"]], units, latest_marks(state["marks"]))
 
     @staticmethod
+    def _box_rows(meta: dict, points: list[dict]) -> list[dict]:
+        return box_rows(meta.get("tags", {}), points, meta.get("generic"))
+
+    @staticmethod
+    def _vav_rows(state: dict, points: list[dict]) -> list[dict]:
+        return vav_rows(JobApi._box_rows(state["meta"], points), state["vavtests"])
+
+    @staticmethod
     def _boxes(meta: dict, points: list[dict]) -> dict:
-        """The group control table: which point goes in each column on every box."""
-        columns = clean_columns(meta["box_columns"]) if "box_columns" in meta else guess_box_columns(points)
+        """The generic points, which point each one is on every box, and every point name for checking the matches."""
         rows = [{"name": b["name"], "points": {r: {"id": p["id"], "units": p.get("units") or ""} for r, p in b["points"].items()}}
-                for b in box_rows(columns, points)]
-        return {"titles": BOX_COLUMNS, "commands": BOX_COMMANDS, "columns": columns, "rows": rows}
+                for b in JobApi._box_rows(meta, points)]
+        generic = generic_points(meta.get("generic", {}))
+        return {"titles": {r: title for r, (title, _tags) in generic.items() if r != "factor"}, "commands": box_commands(generic),
+                "tags": generic, "built_in": list(TAGS), "rows": rows, "names": JobApi._names(meta, points)}
+
+    @staticmethod
+    def _names(meta: dict, points: list[dict]) -> list[dict]:
+        return name_rows(meta.get("tags", {}), points, meta.get("generic"))
 
     @staticmethod
     def _flows(state: dict, points: list[dict]) -> list[dict]:
@@ -279,7 +303,8 @@ class JobApi:
         units, startup = self._startup(state, points)
         checklists = [c for c in state["checklists"] if c["active"]]
         flows = self._flows(state, points)
-        current = fingerprint(points, tests, state["issues"], startup, flows)
+        vav = self._vav_rows(state, points)
+        current = fingerprint(points, tests, state["issues"], startup, flows, counted_vav(vav))
         return {
             "job": job.path.stem, "name": state["meta"]["name"], "path": str(job.path),
             "revision": state["meta"]["revision"], "points": points, "controllers": controllers,
@@ -293,6 +318,7 @@ class JobApi:
             "units": [{**u, "checklists": [c["id"] for c in checklists if applies(c, u)]} for u in units],
             "marks": latest_marks(state["marks"]), "device_notes": device_notes(units),
             "boxes": self._boxes(state["meta"], points),
+            "vav": {"rows": vav, "parts": VAV_PARTS, "limits": VAV_LIMITS, "settings": self._vav_settings(state["meta"], points)},
             "flows": flows, "designs": state["meta"].get("designs", {}),
             "balance_setup": clean_setup(state["meta"].get("balance_setup", {})),
             "balance_words": {"targets": TARGETS, "roles": ROLES, "formulas": FORMULAS},
@@ -337,6 +363,7 @@ class JobApi:
             "/api/job/test/start": self._test_start,
             "/api/job/test/stop": self._test_stop,
             "/api/job/test/answer": self._test_answer,
+            "/api/job/test/mark": self._test_mark,
             "/api/job/balance/setup": self._balance_setup,
             "/api/job/balance/designs": self._balance_designs,
             "/api/job/balance/read": self._balance_read,
@@ -344,8 +371,14 @@ class JobApi:
             "/api/job/group/start": self._group_start,
             "/api/job/group/stop": self._group_stop,
             "/api/job/group/release": self._group_release,
-            "/api/job/group/columns": self._group_columns,
+            "/api/job/tags": self._tags_save,
+            "/api/job/tags/generic": self._generic_save,
+            "/api/job/tags/ask": self._tags_ask,
+            "/api/job/tags/reply": self._tags_reply,
             "/api/job/group/read": self._group_read,
+            "/api/job/vav/start": self._vav_start,
+            "/api/job/vav/stop": self._vav_stop,
+            "/api/job/vav/mark": self._vav_mark,
             "/api/job/issue/save": self._issue_save,
             "/api/job/snapshot/start": self._snapshot_start,
             "/api/job/snapshot/stop": self._snapshot_stop,
@@ -853,7 +886,7 @@ class JobApi:
             raise ValueError("enter your initials")
         if self.snapshots.running():
             raise ValueError("wait for the snapshot to finish, or it would record what this test commands")
-        self._no_group_running()
+        self._nothing_held()
         job = Job(body["job"])
         state = self.state(job)
         test = next((t for t in state["tests"] if t["id"] == int(body["test"])), None)
@@ -880,6 +913,37 @@ class JobApi:
             raise ValueError("choose at least one controller")
         self.runner.start(job, test, targets, initials)
         return self.runner.status()
+
+    def _by_hand(self, body: dict) -> dict:
+        """A result the tech gives without running the test. The reason is kept, so nobody takes it for an automatic one."""
+        outcome, note = str(body.get("outcome")), str(body.get("note") or "").strip()[:1000]
+        if outcome not in OUTCOMES:
+            raise ValueError("choose pass, fail or not applicable")
+        initials = self._initials(body)
+        if not note:
+            raise ValueError("say how you checked it, or why it does not apply")
+        return {"outcome": outcome, "initials": initials, "manual": True, "detail": f"Marked by hand: {note}",
+                "ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+
+    def _test_mark(self, body: dict) -> dict:
+        """Mark a functional test on one controller by hand. This works even if the test cannot be run there."""
+        result = self._by_hand(body)
+        if self.runner.running():
+            raise ValueError("wait for the test to finish first")
+        job, name = Job(body["job"]), str(body["controller"])
+        state = self.state(job)
+        test = next((t for t in state["tests"] if t["id"] == int(body["test"])), None)
+        if test is None:
+            raise JobError("that test is no longer in the job")
+        if body["text"] != test["text"]:
+            raise JobError("this test was changed in another window, so look at it again")
+        own = [p for p in state["points"] if p["controller"] == name]
+        if not own:
+            raise JobError(f"{name} is not in the points list")
+        return {"id": job.add_run({
+            **result, "test_id": test["id"], "name": test["name"], "controller": name, "unreleased": [],
+            "steps": [{"text": "Checked by the tech", "outcome": result["outcome"], "detail": result["detail"]}],
+            "basis": basis(test, resolve(test, name, own)[0])})}
 
     def _test_stop(self, _body: dict) -> dict:
         self.runner.stop()
@@ -910,20 +974,21 @@ class JobApi:
         return {"count": len(designs)}
 
     def _balance_read(self, body: dict) -> dict:
-        """What one box shows now, for each point named in the setup."""
+        """What one box shows now for its airflow, setpoint and flow factor."""
         job, name = Job(body["job"]), str(body["controller"])
-        state = self.state(job)
-        found, problems = find_points(state["balance_setup"], name, [p for p in state["points"] if p["controller"] == name])
+        points = [p for p in job.load()["points"] if p.get("active", True)]
+        tagged = next((b["points"] for b in self._box_rows(job.info(), points) if b["name"] == name), {})
+        problems = [] if "flow" in tagged else ["no point is matched to this box's airflow"]
         where = self._where(job, name)
         out = {}
-        for role, point in found.items():
+        for role, point in ((r, tagged[r]) for r in ROLES if r in tagged):
             obj = self.inspect_point(point, where)
             value = clean_value(obj["present_value"])
             value = value if role == "factor" else show_flow(value)
             if role == "flow" and (obj.get("status_flags") or {}).get("fault"):
                 problems.append(f"{point['name']} is in fault")
             out[role] = {"point": point["id"], "address": format_address(point), "name": point["name"], "value": value,
-                         "units": point.get("units") or "", "ours": obj["ours"], "overridden": obj["priority_8"] is not None}
+                         "units": point.get("units") or "", "ours": obj["ours"], "command": point["obj_type"] in COMMAND_TYPES, "overridden": obj["priority_8"] is not None}
         return {"points": out, "problems": problems}
 
     def _balance_record(self, body: dict) -> dict:
@@ -931,23 +996,32 @@ class JobApi:
 
     # Group commands
 
-    def _no_group_running(self) -> None:
+    def _nothing_held(self) -> None:
+        """Tests and snapshots must not start while something else is commanding points."""
         if self.group.running():
             raise ValueError("release the group commands first")
+        if self.vav.running():
+            raise ValueError("wait for the VAV tests to finish first")
 
     def _group_start(self, body: dict) -> dict:
         """Hold the same point at one value on many controllers, until the time is up. Other points can be held too."""
         if self.mgr.read_only:
             raise PermissionError("server is in Read-Only Safe Mode")
-        if self.runner.running() or self.snapshots.running():
+        if self.runner.running() or self.snapshots.running() or self.vav.running():
             raise ValueError("wait for the test or snapshot to finish first")
         job, hold = Job(body["job"]), clean_hold(body)
         state = self.state(job)
         bindings = {c["name"]: c["binding"] for c in state["controllers"]}
+        role, hold["point"] = self._group_role(job.info(), hold["point"])
+        tagged = {b["name"]: b["points"] for b in self._box_rows(job.info(), state["points"])} if role else {}
         targets = []
         for name in dict.fromkeys(str(c) for c in body["controllers"]):
             own = [p for p in state["points"] if p["controller"] == name]
-            found, problems = resolve({"steps": [{"action": "set", "point": hold["point"]}]}, name, own)
+            if role:
+                point = tagged.get(name, {}).get(role)
+                found, problems = {hold["point"]: point}, [] if point else [f"no point is matched to {hold['point']}"]
+            else:
+                found, problems = resolve({"steps": [{"action": "set", "point": hold["point"]}]}, name, own)
             if problems:
                 raise ValueError(f"{name}: {problems[0]}")
             if bindings.get(name) is None:
@@ -958,29 +1032,58 @@ class JobApi:
         self.group.command(job.path.stem, hold, targets)
         return self.group.status()
 
+    @staticmethod
+    def _group_role(meta: dict, ref: str) -> tuple[str, str]:
+        """A group command names one point name, or `role:` and a generic point so that each box uses its own point."""
+        generic = generic_points(meta.get("generic", {}))
+        kind, _, role = ref.partition(":")
+        return (role, generic[role][0]) if kind == "role" and role in box_commands(generic) else ("", ref)
+
     def _group_stop(self, _body: dict) -> dict:
         self.group.stop(wait=0.5)
         return self.group.status()
 
     def _group_release(self, body: dict) -> dict:
-        self.group.release(Job(body["job"]).path.stem, str(body.get("point") or ""), {str(c) for c in body["controllers"]})
+        job = Job(body["job"])
+        self.group.release(job.path.stem, self._group_role(job.info(), str(body.get("point") or ""))[1], {str(c) for c in body["controllers"]})
         return self.group.status()
 
     @staticmethod
-    def _group_columns(body: dict) -> dict:
-        Job(body["job"]).save_box_columns(clean_columns(dict(body["columns"])))
+    def _tags_save(body: dict) -> dict:
+        job = Job(body["job"])
+        job.save_tags(clean_tags(dict(body["tags"]), generic_points(job.info().get("generic", {}))))
         return {}
+
+    def _generic_save(self, body: dict) -> dict:
+        if self.group.status()["items"]:
+            raise ValueError("release the points held in group control first")
+        own = clean_generic([dict(r) for r in body["points"]])
+        Job(body["job"]).save_generic(own, set(generic_points(own)))
+        return {}
+
+    @staticmethod
+    def _match_rows(job: Job) -> tuple[list[dict], dict]:
+        meta = job.info()
+        return JobApi._names(meta, [p for p in job.load()["points"] if p.get("active", True)]), generic_points(meta.get("generic", {}))
+
+    def _tags_ask(self, body: dict) -> dict:
+        """The text to give to an LLM. It is shown to the tech and sent nowhere."""
+        return {"text": llm_prompt(*self._match_rows(Job(body["job"])))}
+
+    def _tags_reply(self, body: dict) -> dict:
+        """Check an LLM's reply. Nothing is saved until the tech approves it."""
+        found, left_out = read_llm_reply(str(body.get("text") or "")[:1_000_000], *self._match_rows(Job(body["job"])))
+        return {"matches": found, "left_out": left_out}
 
     def _group_read(self, body: dict) -> dict:
         """Live values for some boxes. Boxes behind the same router are read in turn, so its trunk is not flooded."""
         state = Job(body["job"]).load()
         meta, points = state["meta"], [p for p in state["points"] if p.get("active", True)]
-        columns = clean_columns(meta["box_columns"]) if "box_columns" in meta else guess_box_columns(points)
         wanted = {str(c) for c in body["controllers"]}
         ids = controller_instances(points)
         out: dict[str, dict] = {}
         by_address: dict[tuple, list[tuple]] = {}
-        for b in box_rows(columns, points):
+        for b in self._box_rows(meta, points):
             if b["name"] in wanted:
                 where = self._current_binding(meta, b["name"], ids[b["name"]])
                 if where is None:
@@ -989,11 +1092,11 @@ class JobApi:
                     by_address.setdefault((where["ip"], where["port"]), []).append((b, where))
         if by_address:
             with ThreadPoolExecutor(min(8, len(by_address))) as pool:
-                for part in pool.map(lambda boxes: [(b["name"], self._read_box(b["points"], where)) for b, where in boxes], by_address.values()):
+                for part in pool.map(lambda boxes: [(b["name"], self.read_box(b["points"], where)) for b, where in boxes], by_address.values()):
                     out.update(part)
         return {"boxes": out}
 
-    def _read_box(self, points: dict[str, dict], where: dict) -> dict:
+    def read_box(self, points: dict[str, dict], where: dict) -> dict:
         """The present value of each point on one box, in one request where the controller allows it."""
         objects = {(TYPE_CODES[p["obj_type"]], p["instance"]): None for p in points.values()}
         link = self._link(where)
@@ -1014,6 +1117,64 @@ class JobApi:
             flags = got.get(PROP_STATUS_FLAGS)
             values[role] = {"value": show_flow(clean_value(got.get(PROP_PRESENT_VALUE))), "fault": bool(isinstance(flags, list) and len(flags) > 1 and flags[1])}
         return {"values": values}
+
+    # VAV tests
+
+    @staticmethod
+    def _vav_settings(meta: dict, points: list[dict]) -> dict:
+        return clean_vav_settings(meta.get("vav_settings") or {}, celsius=uses_celsius(JobApi._box_rows(meta, points)))
+
+    def _vav_start(self, body: dict) -> dict:
+        if self.mgr.read_only:
+            raise PermissionError("server is in Read-Only Safe Mode")
+        initials, job = self._initials(body), Job(body["job"])
+        if self.runner.running() or self.snapshots.running():
+            raise ValueError("wait for the test or snapshot to finish first")
+        self._nothing_held()
+        state = job.load()
+        meta, points = state["meta"], [p for p in state["points"] if p.get("active", True)]
+        boxes = {b["name"]: b["points"] for b in self._box_rows(meta, points)}
+        settings = clean_vav_settings(dict(body["settings"]), celsius=uses_celsius([{"points": b} for b in boxes.values()]))
+        chosen = [part for part in VAV_PARTS if settings[part]]
+        if not chosen:
+            raise ValueError("choose the damper test, the reheat valve test, or both")
+        ids, targets = controller_instances(points), []
+        for name in dict.fromkeys(str(c) for c in body["controllers"]):
+            if name not in boxes:
+                raise JobError(f"{name} has no damper or valve points")
+            problems = {part: vav_problem(part, boxes[name]) for part in chosen}
+            if all(problems.values()):
+                raise ValueError(f"{name}: {next(iter(problems.values()))}")
+            where = self._current_binding(meta, name, ids[name])
+            if where is None:
+                raise ValueError(f"{name} has not been found on the network yet")
+            targets.append({"controller": name, "where": where, "points": boxes[name], "parts": [p for p in chosen if not problems[p]],
+                            "design": (meta.get("designs", {}).get(name) or {}).get("max")})
+        if not targets:
+            raise ValueError("choose at least one box")
+        job.save_vav_settings(settings)
+        self.vav.start(job, settings, targets, initials)
+        return self.vav.status()
+
+    def _vav_mark(self, body: dict) -> dict:
+        """Mark a damper or reheat valve test on one box by hand. This works even if the box cannot be tested automatically."""
+        result, name, part = self._by_hand(body), str(body["controller"]), str(body.get("part"))
+        if self.vav.running():
+            raise ValueError("wait for the VAV tests to finish first")
+        if part not in VAV_PARTS:
+            raise ValueError("choose the damper or the reheat valve test")
+        job = Job(body["job"])
+        state = job.load()
+        points = [p for p in state["points"] if p.get("active", True)]
+        box = next((b for b in self._box_rows(state["meta"], points) if b["name"] == name), None)
+        if box is None:
+            raise JobError(f"{name} has no damper or valve points")
+        job.add_vav_results([{**result, "controller": name, "part": part, "readings": {}, "seen": "", "basis": vav_basis(part, box["points"])}])
+        return {}
+
+    def _vav_stop(self, _body: dict) -> dict:
+        self.vav.stop(wait=0.5)
+        return self.vav.status()
 
     # Issues
 
@@ -1058,7 +1219,7 @@ class JobApi:
             raise ValueError("name the snapshot, such as Before changes")
         if self.runner.running():
             raise ValueError("wait for the functional test to finish, or the snapshot would record what it commands")
-        self._no_group_running()
+        self._nothing_held()
         wanted = {str(c) for c in body["controllers"]}
         targets = [{"controller": c["name"], "where": c["binding"]} for c in self.state(job)["controllers"] if c["name"] in wanted]
         missing = next((t["controller"] for t in targets if t["where"] is None), None)
@@ -1117,7 +1278,8 @@ class JobApi:
             bindings = {n: self._current_binding(state["meta"], n, ids) for n, ids in controller_instances(points).items()}
             overridden = sum(
                 bool(p["address"] and bindings[p["controller"]] and self._our_override(p, bindings[p["controller"]])) for p in points)
-        return summary(points, tests, state["issues"], overridden, self._startup(state, points)[1], self._flows(state, points))
+        return summary(points, tests, state["issues"], overridden, self._startup(state, points)[1], self._flows(state, points),
+                       counted_vav(self._vav_rows(state, points)))
 
     @staticmethod
     def _report_save(body: dict) -> dict:
@@ -1133,7 +1295,9 @@ class JobApi:
         if now["outstanding"] and not body.get("confirm"):
             raise NeedsConfirm(f"Still outstanding: {', '.join(now['outstanding'])}. Record the sign-off anyway?")
         return {"id": job.add_signoff({
-            **given, "summary": signoff_text(now), "fingerprint": fingerprint(points, tests, state["issues"], self._startup(state, points)[1], self._flows(state, points))})}
+            **given, "summary": signoff_text(now),
+            "fingerprint": fingerprint(points, tests, state["issues"], self._startup(state, points)[1], self._flows(state, points),
+                                       counted_vav(self._vav_rows(state, points)))})}
 
     @staticmethod
     def _signoff_withdraw(body: dict) -> dict:
@@ -1149,11 +1313,11 @@ class JobApi:
         compare = self._compare_snapshots(job, *pair) if set(pair) <= have and pair[0] != pair[1] else None
         listed = {t["id"] for t in state["trends"]}
         units, startup = self._startup(state, points)
-        flows = self._flows(state, points)
+        flows, vav = self._flows(state, points), counted_vav(self._vav_rows(state, points))
         return render_job_report({
             "name": state["meta"]["name"], "revision": state["meta"]["revision"], "details": details,
             "generated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             "points": points, "tests": tests, "runs": {r["id"]: r for r in state["runs"]}, "issues": state["issues"],
-            "summary": self._summary(state, points, tests), "fingerprint": fingerprint(points, tests, state["issues"], startup, flows),
-            "flows": flows, "units": units, "startup": startup, "compare": compare, "trends": [job.trend(t) for t in details["trends"] if t in listed], "signoffs": state["signoffs"],
+            "summary": self._summary(state, points, tests), "fingerprint": fingerprint(points, tests, state["issues"], startup, flows, vav),
+            "flows": flows, "vav": vav, "units": units, "startup": startup, "compare": compare, "trends": [job.trend(t) for t in details["trends"] if t in listed], "signoffs": state["signoffs"],
         })

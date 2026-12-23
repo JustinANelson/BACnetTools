@@ -58,6 +58,9 @@ function issueSource(i) {
   if (kind === "balance") {
     return job.flows.some(f => f.controller === i.controller) && button("Go to balancing", () => { box = i.controller; showTab("balance"); renderBalance(); });
   }
+  if (kind === "vav") {
+    return vavBoxes().includes(i.controller) && button("Go to VAV test", () => { vavOn = new Set([i.controller]); $("vav-search").value = ""; showTab("vav"); renderVavTable(); });
+  }
   if (kind === "startup") {
     return job.units.some(u => u.name === i.controller) && button("Go to startup", () => {
       units = new Set([i.controller]);

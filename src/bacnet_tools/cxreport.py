@@ -13,6 +13,7 @@ from .html_report import _esc
 from .issues import STATUSES
 from .startup import OUTCOMES, device_notes
 from .trend import trend_html
+from .vavtest import PARTS
 
 DETAILS = {
     "project_number": "Project number", "address": "Site address", "client": "Client",
@@ -20,7 +21,7 @@ DETAILS = {
 }
 SECTIONS = {
     "startup": "Startup", "devices": "Controllers",
-    "issues": "Issues", "checkout": "Point checkout", "balance": "Air balancing", "tests": "Functional tests", "steps": "Every step of each test",
+    "issues": "Issues", "checkout": "Point checkout", "balance": "Air balancing", "vav": "VAV damper and reheat valve tests", "tests": "Functional tests", "steps": "Every step of each test",
     "snapshots": "Before and after comparison", "trends": "Trends",
 }
 STATUS_WORDS = {
@@ -59,11 +60,13 @@ def _plural(n: int, one: str, many: str = "") -> str:
     return f"{n} {one if n == 1 else many or one + 's'}"
 
 
-def summary(points: list[dict], tests: list[dict], issues: list[dict], overridden: int = 0, startup: list[dict] = (), flows: list[dict] = ()) -> dict:
+def summary(points: list[dict], tests: list[dict], issues: list[dict], overridden: int = 0, startup: list[dict] = (), flows: list[dict] = (),
+            vav: list[dict] = ()) -> dict:
     """Counts, and everything that stands between the job and being finished.
 
     `overridden` is how many of the job's points this program still holds at priority 8, and
-    `startup` has every checklist item for every unit. `flows` has every design airflow.
+    `startup` has every checklist item for every unit. `flows` has every design airflow,
+    and `vav` every damper and reheat valve test.
     """
     def count(rows, *statuses):
         return sum(r["status"] in statuses for r in rows)
@@ -85,24 +88,30 @@ def summary(points: list[dict], tests: list[dict], issues: list[dict], overridde
         (count(flows, "fail"), f"{_plural(count(flows, 'fail'), 'airflow')} outside the tolerance"),
         (count(flows, "retest"), f"{_plural(count(flows, 'retest'), 'airflow')} to measure again"),
         (count(flows, "untested"), f"{_plural(count(flows, 'untested'), 'airflow')} not measured"),
+        (count(vav, "fail", "error", "stopped"), f"{_plural(count(vav, 'fail', 'error', 'stopped'), 'VAV test')} not passed"),
+        (count(vav, "retest"), f"{_plural(count(vav, 'retest'), 'VAV test')} to retest"),
+        (count(vav, "untested"), f"{_plural(count(vav, 'untested'), 'VAV test')} not run"),
         (len(is_open), f"{_plural(len(is_open), 'issue')} not closed"),
     ) if n]
     return {
-        "points": len(points), "points_done": count(points, "pass", "na"), "tests": len(runs), "tests_done": count(runs, "pass"),
+        "points": len(points), "points_done": count(points, "pass", "na"), "tests": len(runs), "tests_done": count(runs, "pass", "na"),
         "issues": len(issues), "issues_open": len(is_open), "outstanding": outstanding,
         "startup": len(marked), "startup_done": len(marked) - problems - not_done,
         "flows": len(flows), "flows_done": count(flows, "pass"),
+        "vav": len(vav), "vav_done": count(vav, "pass", "na"),
     }
 
 
-def fingerprint(points: list[dict], tests: list[dict], issues: list[dict], startup: list[dict] = (), flows: list[dict] = ()) -> str:
-    """Changes whenever a result, test, issue, startup item or airflow does, so a sign-off can say what it covered."""
+def fingerprint(points: list[dict], tests: list[dict], issues: list[dict], startup: list[dict] = (), flows: list[dict] = (),
+                vav: list[dict] = ()) -> str:
+    """Changes whenever a result, test, issue, startup item, airflow or VAV test does, so a sign-off can say what it covered."""
     state = [
         [[p["id"], p["address"], p["status"], (p["last"] or {}).get("id")] for p in points],
         [[t["id"], t["text"], c["name"], c["status"], (c["last"] or {}).get("id")] for t, c in test_rows(tests)],
         [[i["id"], i["title"], i["status"], len(i["log"])] for i in issues],
         [[c["checklist"]["id"], c["item"]["text"], c["unit"]["name"], (c["mark"] or {}).get("id")] for c in startup],
         [[f["controller"], f["target"], f["design"], (f["last"] or {}).get("id")] for f in flows],
+        [[v["controller"], v["part"], v["status"], (v["last"] or {}).get("id")] for v in vav],
     ]
     return hashlib.sha256(json.dumps(state).encode()).hexdigest()[:16]
 
@@ -212,6 +221,15 @@ def _balance(flows: list[dict]) -> str:
     return _table(["Controller", "Airflow", "Design", "Result", "As found", "Final", "Of design", "Controller reads", "Flow factor", "By", "Measured", "Note"], rows) if rows else ""
 
 
+def _vav(vav: list[dict]) -> str:
+    rows = []
+    for v in vav:
+        last = v["last"] or {}
+        rows.append([v["controller"], PARTS[v["part"]], _Html(_pill(v["status"], STATUS_WORDS)), last.get("detail"), last.get("seen"),
+                     last.get("initials"), _when(last.get("ts"))])
+    return _table(["Controller", "Test", "Result", "Detail", "Readings", "By", "Tested"], rows) if rows else ""
+
+
 def _tests(tests: list[dict], runs: dict[int, dict], with_steps: bool) -> str:
     out = []
     for t in tests:
@@ -272,9 +290,11 @@ def signoff_text(s: dict) -> str:
     if s["startup"]:
         text = f"{s['startup_done']} of {_plural(s['startup'], 'startup item')} done, " + text
     if s["tests"]:
-        text += f", {s['tests_done']} of {_plural(s['tests'], 'functional test')} passed"
+        text += f", {s['tests_done']} of {_plural(s['tests'], 'functional test')} done"
     if s["flows"]:
         text += f", {s['flows_done']} of {_plural(s['flows'], 'airflow')} balanced"
+    if s["vav"]:
+        text += f", {s['vav_done']} of {_plural(s['vav'], 'VAV test')} done"
     return text + (f", {_plural(s['issues_open'], 'issue')} not closed" if s["issues_open"] else "")
 
 
@@ -283,14 +303,16 @@ def render_job_report(data: dict) -> str:
     d, s = data["details"], data["summary"]
     facts = [(title, d[f]) for f, title in DETAILS.items() if d[f]] + [("Report made", _when(data["generated"])), ("Points list", f"revision {data['revision']}")]
     tiles = [(title, f"{n} of {total}") for title, n, total in (
-        ("Startup items done", s["startup_done"], s["startup"]), ("Points done", s["points_done"], s["points"]), ("Functional tests passed", s["tests_done"], s["tests"]),
-        ("Airflows balanced", s["flows_done"], s["flows"]), ("Issues not closed", s["issues_open"], s["issues"])) if total]
+        ("Startup items done", s["startup_done"], s["startup"]), ("Points done", s["points_done"], s["points"]), ("Functional tests done", s["tests_done"], s["tests"]),
+        ("Airflows balanced", s["flows_done"], s["flows"]), ("VAV tests done", s["vav_done"], s["vav"]),
+        ("Issues not closed", s["issues_open"], s["issues"])) if total]
     body = {
         "startup": lambda: _startup(data["startup"]),
         "devices": lambda: _devices(data["units"]),
         "issues": lambda: _issues(data["issues"]),
         "checkout": lambda: _checkout(data["points"]),
         "balance": lambda: _balance(data["flows"]),
+        "vav": lambda: _vav(data["vav"]),
         "tests": lambda: _tests(data["tests"], data["runs"], "steps" in d["sections"]),
         "snapshots": lambda: _comparison(data["compare"]) if data["compare"] else "",
         "trends": lambda: _trends(data["trends"]),

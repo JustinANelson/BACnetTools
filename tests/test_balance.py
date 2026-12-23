@@ -14,7 +14,7 @@ P = dv.BacnetPoint
 class BalanceRuleTests(unittest.TestCase):
     def test_setup_and_designs_are_checked(self):
         s = balance.clean_setup({})
-        self.assertEqual((s["tolerance"], s["formula"], s["flow"]), (10, "gain", ""))
+        self.assertEqual((s["tolerance"], s["formula"]), (10, "gain"))
         for bad in ({"tolerance": 0}, {"tolerance": 51}, {"tolerance": "x"}, {"formula": "magic"}):
             with self.assertRaises(ValueError):
                 balance.clean_setup(bad)
@@ -96,7 +96,6 @@ class BalancingCase(JobCase):
 class BalancingTests(BalancingCase):
     def setUp(self):
         super().setUp()
-        self.go("balance/setup", setup={"flow": "Flow", "setpoint": "Flow SP", "factor": "{controller} K"})
         self.go("balance/designs", text="V1, 800, 200")
 
     def record(self, measured, reading=600, target="max", design=800, **kw):
@@ -106,10 +105,12 @@ class BalancingTests(BalancingCase):
     def test_reading_a_box(self):
         got = self.go("balance/read", controller="V1")
         self.assertEqual(got["problems"], [])
-        self.assertEqual({r: p["value"] for r, p in got["points"].items()}, {"flow": 600, "setpoint": 300, "factor": 1.5})
-        self.go("balance/setup", setup={"flow": "Nope", "setpoint": "Flow"})
+        self.assertEqual({r: p["value"] for r, p in got["points"].items()}, {"flow": 600, "flow_sp": 300, "factor": 1.5})
+        self.go("tags", tags={"Flow": "", "Flow SP": "", "{controller} K": ""})
         got = self.go("balance/read", controller="V1")
-        self.assertEqual((got["points"], len(got["problems"])), ({}, 2))
+        self.assertEqual((got["points"], len(got["problems"])), ({}, 1))
+        self.go("tags", tags={"Flow": None})  # back to the suggestion
+        self.assertEqual(list(self.go("balance/read", controller="V1")["points"]), ["flow"])
 
     def test_results_suggest_a_factor_and_drive_issues(self):
         r = self.record(720)
@@ -144,23 +145,77 @@ class BalancingTests(BalancingCase):
         self.assertFalse(self.state(self.slug)["signoffs"][0]["current"])
 
 
-class BoxColumnTests(unittest.TestCase):
+class PointTagTests(unittest.TestCase):
     def points(self, *rows):
         return [{"controller": c, "name": n, "obj_type": t, "instance": i} for i, (c, n, t) in enumerate(rows)]
 
-    def test_columns_are_guessed_from_common_names(self):
-        names = [("VAV-1 Damper Command", "AO"), ("VAV-1 Damper Position", "AI"), ("Airflow", "AI"), ("Airflow Setpoint", "AV"), ("ReheatValve", "AO"),
-                 ("Perimeter_Heating_Valve", "AO"), ("Discharge Air Temp", "AI"), ("Zone Temp", "AI"), ("Zone Temp Setpoint", "AV"), ("Damper Min", "AV")]
-        self.assertEqual(boxes.guess_columns(self.points(*(("VAV-1", n, t) for n, t in names))), {
-            "damper": "{controller} Damper Command", "position": "{controller} Damper Position", "flow": "Airflow", "reheat": "ReheatValve",
-            "perimeter": "Perimeter_Heating_Valve", "discharge": "Discharge Air Temp", "room": "Zone Temp"})
-        self.assertEqual(set(boxes.guess_columns(self.points(("A", "Fan", "BO"), ("A", "DMPR-POS", "AI"))).items()) - {("position", "DMPR-POS")},
-                         {(r, "") for r in boxes.COLUMNS if r != "position"})
+    def roles(self, points, tags=None):
+        return {b["name"]: {r: p["name"] for r, p in b["points"].items()} for b in boxes.box_rows(tags or {}, points)}
 
-    def test_rows_leave_out_what_a_box_does_not_have(self):
-        points = self.points(("V1", "V1 Dmpr", "AO"), ("V1", "Flow", "AI"), ("V2", "Flow", "AI"), ("V3", "V3 Dmpr", "AI"), ("V4", "Other", "AI"))
-        rows = boxes.box_rows(boxes.clean_columns({"damper": "{controller} dmpr", "flow": "Flow"}), points)
-        self.assertEqual([(r["name"], sorted(r["points"])) for r in rows], [("V1", ["damper", "flow"]), ("V2", ["flow"])])  # V3's cannot be commanded
+    def test_boxes_from_different_vendors_are_tagged_from_their_names(self):
+        plain = [("VAV-1 Damper Command", "AO"), ("VAV-1 Damper Position", "AI"), ("Airflow", "AI"), ("Airflow Setpoint", "AV"), ("ReheatValve", "AO"), ("Damper Min", "AV"),
+                 ("Perimeter_Heating_Valve", "AO"), ("Discharge Air Temp", "AI"), ("Zone Temp", "AI"), ("Zone Temp Setpoint", "AV"), ("Flow Factor", "AV")]
+        # Object names from Trane's Symbio 210 integration guide, BAS-SVP043A-EN, with the lookalikes
+        symbio = [("Space Temperature Local", "AI"), ("Space Temperature Setpoint Local", "AI"), ("Discharge Air Temperature", "AI"), ("Actual Air Valve Position", "AI"),
+                  ("Actual Reheat Position", "AI"), ("Air Valve 1 Stroke Time", "AI"), ("Air Valve Drive Command", "AO"), ("Heating Valve Command", "AO"),
+                  ("Air Flow Minimum Setpoint Active", "AV"), ("Air Flow Nominal Status", "AV"), ("Reheat Enable Point", "AV"), ("Heat Output Secondary Status", "AV"),
+                  ("Air Flow Setpoint Active", "AV"), ("Space Temperature BAS", "AV"), ("Air Flow Override Percent", "AV"), ("Discharge Air Temperature Setpoint BAS", "AV"),
+                  ("Air Flow Gain", "AV"), ("Air Flow Measurement Offset", "AV"), ("Discharge Air Flow", "AV"), ("Air Flow Setpoint BAS", "AV"),
+                  ("Air Flow Setpoint Minimum Local Heat", "AV"), ("Air Flow Setpoint Maximum", "AV"), ("Air Flow Setpoint Minimum Standby", "AV"),
+                  ("ECM Fan Flow Setpoint", "AV"), ("Parallel Fan Flow Enable Point", "AV"), ("Space Temperature Active", "AV")]
+        got = self.roles(self.points(*(("VAV-1", n, t) for n, t in plain), *(("VAV-2", n, t) for n, t in symbio)))
+        self.assertEqual(got["VAV-1"], {
+            "damper": "VAV-1 Damper Command", "position": "VAV-1 Damper Position", "flow": "Airflow", "flow_sp": "Airflow Setpoint", "reheat": "ReheatValve",
+            "perimeter": "Perimeter_Heating_Valve", "discharge": "Discharge Air Temp", "room": "Zone Temp", "factor": "Flow Factor"})
+        self.assertEqual(got["VAV-2"], {
+            "damper": "Air Valve Drive Command", "position": "Actual Air Valve Position", "flow": "Discharge Air Flow", "flow_sp": "Air Flow Setpoint Active",
+            "reheat": "Heating Valve Command", "discharge": "Discharge Air Temperature", "room": "Space Temperature Local", "factor": "Air Flow Gain"})
+
+    def test_a_name_is_tagged_once_for_every_box(self):
+        points = self.points(*((c, f"B1'{r}'{n}", t) for c, r in (("D1", "R201"), ("D2", "R202")) for n, t in (("X7", "AO"), ("X8", "AI"), ("Air Flow", "AI"))))
+        self.assertEqual(self.roles(points), {"D1": {"flow": "B1'R201'Air Flow"}, "D2": {"flow": "B1'R202'Air Flow"}})
+        self.assertEqual({n["name"]: n["count"] for n in boxes.name_rows({}, points)}, {"X7": 2, "X8": 2, "Air Flow": 2})
+        got = self.roles(points, {"x7": "damper", "X8": "flow", "Air Flow": ""})  # the tech's tags win
+        self.assertEqual(got["D2"], {"damper": "B1'R202'X7", "flow": "B1'R202'X8"})
+        self.assertEqual(self.roles(points, {"X8": "damper"})["D1"], {"flow": "B1'R201'Air Flow"})  # an input cannot be commanded
+
+    def test_descriptions_help_when_names_say_nothing(self):
+        p = {"controller": "D1", "name": "AO 4", "obj_type": "AO", "instance": 4, "description": "Supply air damper"}
+        self.assertEqual(self.roles([p]), {"D1": {"damper": "AO 4"}})
+        with self.assertRaises(ValueError):
+            boxes.clean_tags({"AO 4": "chiller"}, boxes.TAGS)
+
+
+    def test_the_generic_list_can_be_edited(self):
+        rows = [{"key": k, "title": t, "tags": w} for k, (t, w) in boxes.TAGS.items()]
+        self.assertEqual(boxes.clean_generic(rows), {})  # nothing was changed
+        rows[0]["title"] = "Primary damper"
+        own = boxes.clean_generic([*rows, {"title": "Fan", "tags": "discharge fan cmd"}, {"title": "Room setpoint", "tags": "zone air temp sp"}])
+        self.assertEqual(own, {"damper": ["Primary damper", "air damper cmd"], "own_discharge_fan_cmd": ["Fan", "discharge fan cmd"],
+                               "own_zone_air_temp_sp": ["Room setpoint", "zone air temp sp"]})
+        generic = boxes.generic_points(own)
+        self.assertEqual(boxes.commands(generic), ["damper", "reheat", "perimeter", "own_discharge_fan_cmd"])
+        points = self.points(("V1", "SF", "BO"), ("V2", "SF", "BI"))
+        got = boxes.box_rows({"SF": "own_discharge_fan_cmd"}, points, own)
+        self.assertEqual([(b["name"], list(b["points"])) for b in got], [("V1", ["own_discharge_fan_cmd"])])  # V2's cannot be commanded
+        for bad in ({"title": "", "tags": "x"}, {"title": "A", "tags": "zone; temp"}, {"title": "Airflow", "tags": "x"}, {"title": "A", "tags": "air damper cmd"}):
+            with self.assertRaises(ValueError):
+                boxes.clean_generic([bad])
+
+    def test_an_llm_first_pass(self):
+        points = self.points(("V1", "X7", "AO"), ("V1", "X8", "AI"), ("V1", "X9", "AI"))
+        rows = boxes.name_rows({"X9": "room"}, points)
+        text = boxes.llm_prompt(rows, boxes.TAGS)
+        self.assertIn('"name": "X7"', text)
+        self.assertIn("flow_sp: Airflow setpoint (discharge air flow sp)", text)
+        self.assertNotIn("X9", text)  # already matched by hand
+        self.assertNotIn("V1", text)
+        reply = 'Here you go:\n```json\n{"x7": "damper", "X8": "reheat", "X9": "flow", "Made Up": "flow", "X8 ": "chiller"}\n```'
+        found, left_out = boxes.read_llm_reply(reply, rows, boxes.TAGS)
+        self.assertEqual((found, len(left_out)), ({"X7": "damper"}, 4))
+        for bad in ("", "no idea", "[1]", "{broken}"):
+            with self.assertRaisesRegex(ValueError, "no JSON object"):
+                boxes.read_llm_reply(bad, rows, boxes.TAGS)
 
 
 class GroupCommandTests(BalancingCase):
@@ -216,6 +271,34 @@ class GroupCommandTests(BalancingCase):
         self.go("group/release", point="Flow SP", controllers=["V2"])
         self.held(V1=400)
         self.assertEqual((self.setpoint("V1"), self.setpoint("V2")), (400, 300))
+
+    def test_an_added_generic_point_through_the_api(self):
+        self.go("tags/generic", points=[{"title": "Test output", "tags": "test cmd"}])
+        self.assertIn("own_test_cmd: Test output (test cmd)", self.go("tags/ask")["text"])
+        got = self.go("tags/reply", text='{"Flow SP": "own_test_cmd"}')
+        self.assertEqual((got["matches"], got["left_out"]), ({"Flow SP": "own_test_cmd"}, []))
+        self.assertNotIn("own_test_cmd", self.state(self.slug)["boxes"]["rows"][0]["points"])  # nothing is used until it is saved
+        self.go("tags", tags=got["matches"])
+        self.start(point="role:own_test_cmd", controllers=["V1"])
+        self.held(V1=700)
+        with self.assertRaisesRegex(ValueError, "release the points"):
+            self.go("tags/generic", points=[])
+        self.go("group/release", point="role:own_test_cmd", controllers=["V1"])
+        self.ended()
+        self.assertEqual(self.setpoint("V1"), 300)
+        self.go("tags/generic", points=[])
+        self.assertEqual(self.state(self.slug)["boxes"]["rows"][0]["points"].keys(), {"flow", "flow_sp", "factor"})  # suggested again
+
+    def test_a_tag_commands_each_box_by_its_own_point_name(self):
+        self.go("tags", tags={"Flow SP": "damper"})
+        self.start(point="role:damper", controllers=["V1"])
+        s = self.held(V1=700)
+        self.assertEqual((s["items"][0]["point"], self.setpoint("V1")), ("Damper command", 700))
+        self.go("group/release", point="role:damper", controllers=["V1"])
+        self.ended()
+        self.assertEqual(self.setpoint("V1"), 300)
+        with self.assertRaisesRegex(ValueError, "matched to Reheat valve"):
+            self.start(point="role:reheat")
 
     def test_several_points_are_held_together(self):
         self.start()
@@ -296,7 +379,7 @@ class GroupCommandTests(BalancingCase):
             self.start()
 
     def test_reading_many_boxes(self):
-        self.go("group/columns", columns={"flow": "Flow", "damper": "Flow SP", "room": "Nope"})
+        self.go("tags", tags={"Flow SP": "damper", "{controller} K": ""})
         table = self.state(self.slug)["boxes"]
         self.assertEqual([(r["name"], sorted(r["points"])) for r in table["rows"]], [("V1", ["damper", "flow"]), ("V2", ["damper", "flow"])])
         self.fakes["V2"].close()

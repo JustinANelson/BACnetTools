@@ -420,7 +420,7 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 @media (max-width: 600px) { .flow-entry { grid-template-columns: 1fr; } }
 
 /* Group control */
-@media (min-width: 901px) { .job-page .nav-btn { padding-inline: 7px; } }
+@media (min-width: 901px) { .job-page .nav-btn { padding-inline: 5px; } }
 .box-table :is(th, td):nth-child(2) { position: sticky; left: 0; z-index: 2; background: var(--panel); }
 .group-bar-form { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: end; }
 .group-bar-form label { display: flex; flex-direction: column; gap: 4px; }
@@ -432,3 +432,20 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 .box-table td.held { background: var(--accent-bg); }
 .box-table .muted { font-size: 12px; }
 @media (max-width: 900px) { .box-table td:not(:first-child) { min-width: 105px; } }
+
+/* VAV tests */
+#vav-limits { align-items: end; margin-top: 8px; }
+.vav-table td:nth-child(n+3) { width: 42%; }
+.vav-table td > div { margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .vav-table td:nth-child(n+3) { min-width: 210px; } }
+
+/* Matching points */
+.tag-scroll { max-height: 45vh; }
+.tag-scroll td { vertical-align: top; overflow-wrap: anywhere; }
+.tag-scroll select { width: 100%; min-width: 130px; }
+dialog:has(.tag-scroll) { width: min(860px, calc(100vw - 32px)); max-width: none; }
+ul.note { padding-left: 26px; }
+.llm-pass > * + * { margin-top: 8px; }
+.llm-pass textarea { width: 100%; }
+.tag-scroll input { width: 100%; }
+@media (max-width: 640px) { .match-table th:nth-child(2), .match-table td:nth-child(2) { display: none; } }

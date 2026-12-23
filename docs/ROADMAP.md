@@ -23,6 +23,8 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 | Startup checklists and status for each unit | CxAlloy TQ, Facility Grid, ABT Go | Done |
 | Device inventory: model, firmware, online | Every OEM tool | Done |
 | VAV air balancing and balancing report | JCI, Schneider and Trane balancing tools | Done; the flow factor is changed in the vendor's tool |
+| One set of tests for mixed vendors | Vendor tools only know their own names | Done; vendor names are matched to generic points |
+| Automatic VAV damper and reheat valve tests | Some OEM auto-tests | Done; judged against limits the tech can change |
 | Actions on many units at once, such as all dampers open | Distech XpressNetwork Utility, Trane balance mode | Done for commands |
 | Photos and files on issues and checks | CxAlloy TQ, ABT Go | Phase 6 |
 | Several techs on one job, phones and tablets | All Cx software | Phase 6 |

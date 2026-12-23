@@ -40,17 +40,39 @@ Keep the program open while a test runs. If the computer loses power or the netw
 
 Loading applications, firmware and addresses still needs the vendor's tool.
 
+**Matching point names from different vendors:**
+
+Balancing, VAV tests and group control look for generic points, such as "Damper command" or "Airflow setpoint". Each vendor's names have to be matched to them once per job.
+
+1. Choose **Match points** in **Group control** or **VAV tests**. Common names already have a suggestion. Check each one, and choose the generic point for names that have none.
+2. For the airflow setpoint, choose the one the controller is using now, not the minimum or maximum.
+3. If there are many unknown names, open **Get a first pass from an LLM**. Copy the text into an LLM you are allowed to use, paste its reply back, and choose **Use reply**. Check every match it filled in, then **Save**. The program sends nothing itself.
+4. **Edit generic points** renames points or adds your own, such as a room setpoint. Added points get a column in group control. If the tags include `cmd`, you can command them there.
+
 **Balancing VAV boxes:**
 
-1. Under **Balancing**, choose **Points and tolerance** and pick the airflow reading, the airflow setpoint and the flow factor. Check the controller's manual for which way the factor works.
+1. Under **Balancing**, check that the airflow, airflow setpoint and flow factor are matched, then set the tolerance under **Tolerance and flow factor**. Check the controller's manual for which way the factor works.
 2. Choose **Design airflows** and paste the schedule: controller, cooling maximum, minimum, heating maximum.
 3. Open a box, choose **Drive to** its design airflow, and wait for the reading to settle. Measure with the hood, enter the result, then **Record**.
 4. If the controller disagrees with the hood, a new flow factor is suggested. Change it in the vendor's tool, then measure again. BACnetTools never changes the factor.
 5. Choose **Release to automatic** when the box is done.
 
+**Testing VAV dampers and reheat valves:**
+
+1. Make sure the air handler is running, heat is available, and nobody is working on the boxes.
+2. Open **VAV tests** and tick the boxes. **Match points** sets which point is the damper, airflow, valve and discharge air. If the airflow setpoint is matched, each box also has to hold it in automatic. Enter design airflows under **Balancing** first if you want the airflow checked against them.
+3. Look over **Limits**. The longest damper travel should be a little more than the actuator's rated time. Keep **Boxes tested at once** low enough that the ductwork can take that many closed dampers.
+4. Choose **Test**. You can close the page, but leave the program open and the computer awake. **Stop and release** ends it early.
+5. Each failure says what was wrong and is added to issues. After a repair, use **Select not passed** to test again; a pass closes the issue.
+
+If you checked a box yourself, or it cannot be tested automatically, choose **Mark** and give it a pass, fail or N/A with a
+reason. Functional tests have the same button. The report shows these were marked by hand.
+
+"Not finished" means the box could not be judged, such as no airflow, no answer, or a point already overridden.
+
 **Controlling many boxes (air and water balancing):**
 
-1. Open **Group control**. Each row is a box with its damper, airflow, heating valves and temperatures, updated every few seconds. If a column shows the wrong point, use **Choose points**.
+1. Open **Group control**. Each row is a box with its damper, airflow, heating valves and temperatures, updated every few seconds. If a column shows the wrong point, use **Match points**.
 2. Tick the boxes you want, or search by name first. Only ticked boxes that are showing are commanded.
 3. Pick the damper, reheat valve or perimeter heating valve, enter a value and a time, then **Command**. Check that the fan, ductwork and pump can take it first.
 4. Command the same point again to change its value. Command another point to hold both together.

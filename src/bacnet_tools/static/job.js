@@ -1,7 +1,7 @@
 "use strict";
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
 // closeout.js adds issues, snapshots, trends and the report. startup.js adds startup checklists and found controllers.
-// balance.js adds air balancing, and group.js adds group control.
+// balance.js adds air balancing, group.js adds group control, and vav.js adds VAV tests.
 
 const $ = id => document.getElementById(id);
 const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
@@ -93,6 +93,7 @@ async function openJob(slug) {
   resetStartup();
   resetBalance();
   resetGroup();
+  resetVav();
   closePoint();
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
@@ -105,7 +106,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "startup", "checkout", "tests", "balance", "group", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "startup", "checkout", "tests", "vav", "balance", "group", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
@@ -146,6 +147,7 @@ function render() {
   renderStartup();
   renderBalance();
   renderGroup();
+  renderVav();
   renderList();
   renderControllers();
 }
@@ -365,7 +367,7 @@ $("release-all").onclick = ev => busy(ev.target, async () => {
   const list = overrides.map(e => `${e.target} ${e.type_name},${e.instance} = ${e.new_value}${e.this_session ? "" : "  (earlier session)"}`);
   const old = overrides.some(e => !e.this_session) ? "\n\nSome are from an earlier session. Make sure this computer is at the same site." : "";
   if (!overrides.length || !confirm(`Release ${list.length} override(s)?\n\n${list.slice(0, 15).join("\n")}${list.length > 15 ? `\n...and ${list.length - 15} more` : ""}${old}`)) return;
-  if (run.running || hold.running) toast("Stopping what is running first...");
+  if (run.running || hold.running || vavRun.running) toast("Stopping what is running first...");
   const r = await post("/api/ledger/release-all", { ids: overrides.map(e => e.id) });
   if (r.failed.length) toast(`${r.failed.length} could not be released: ${r.failed[0].error}`, "err");
   else toast(`Released ${r.released.length}`, "ok");
@@ -599,13 +601,13 @@ function renderTests() {
   if (!currentTest() && !draft) testId = job.tests[0]?.id ?? null;
   $("test-list").replaceChildren(...job.tests.map(t => {
     const rows = applies(t), count = s => rows.filter(c => c.status === s).length;
-    const bad = count("fail") + count("error");
+    const bad = count("fail") + count("error"), done = count("pass") + count("na");
     return el("button", {
       type: "button", cls: `ctrl-item${t.id === testId ? " active" : ""}`,
       onclick: () => { if (draft && !confirm("Leave without saving this test?")) return; draft = null; testId = t.id; picked.clear(); renderTests(); },
     },
-    el("span", { cls: "row-between" }, el("b", {}, t.name), el("span", {}, `${count("pass")}/${rows.length}`)),
-    el("progress", { max: Math.max(1, rows.length), value: count("pass"), ariaLabel: `${t.name} progress` }),
+    el("span", { cls: "row-between" }, el("b", {}, t.name), el("span", {}, `${done}/${rows.length}`)),
+    el("progress", { max: Math.max(1, rows.length), value: done, ariaLabel: `${t.name} progress` }),
     el("span", { cls: "muted" }, [bad ? `${bad} failed` : "", count("retest") ? `${count("retest")} retest` : ""].filter(Boolean).join(", ")));
   }));
   if (!job.tests.length) $("test-list").append(el("p", { cls: "pad muted" }, "No tests yet."));
@@ -651,18 +653,38 @@ function renderTestCard() {
     el("ol", { cls: "step-list" }, ...t.text.map(s => el("li", {}, s))),
     el("p", { cls: "muted flat" }, (t.keep_going ? "Carries on after a failed check." : "Stops at the first failed check.") + " Releases everything it commanded when it ends."),
     rows.length ? el("div", { cls: "row-between" }, runBtn, el("div", { cls: "row-gap" },
-      button("Select all", () => pickAll(() => true)), button("Select not passed", () => pickAll(c => c.status !== "pass")), button("Clear", () => pickAll(() => false)))) : null,
+      button("Select all", () => pickAll(() => true)), button("Select not passed", () => pickAll(c => !["pass", "na"].includes(c.status))), button("Clear", () => pickAll(() => false)))) : null,
     rows.length ? el("div", { cls: "table-wrapper" }, el("table", {},
       el("thead", {}, el("tr", {}, ...["", "Controller", "Status", "Last run", ""].map(x => el("th", {}, x)))),
       el("tbody", {}, ...rows.map(c => el("tr", {},
         el("td", {}, boxes.get(c.name)), el("td", {}, el("b", {}, c.name)), el("td", {}, pill(c.status)),
         el("td", {}, c.problems.length ? `Cannot run now: ${c.problems.join("; ")}` : !bound.has(c.name) ? "Not found on the network yet"
           : c.last ? `${c.last.initials}, ${new Date(c.last.ts).toLocaleString()}${c.last.detail ? `. ${c.last.detail}` : ""}` : ""),
-        el("td", { cls: "actions-cell" }, c.last && button("Steps", ev => busy(ev.target, () => showRun(c.last.id))))))))) : null,
+        el("td", { cls: "actions-cell" },
+          button("Mark", () => markByHand(`${t.name} on ${c.name}`, "test/mark", { test: t.id, text: t.text, controller: c.name })),
+          c.last && !c.last.manual && button("Steps", ev => busy(ev.target, () => showRun(c.last.id))))))))) : null,
     others.length ? el("details", { open: !rows.length }, el("summary", {}, `Does not fit ${others.length} controller(s)`),
       el("ul", {}, ...others.slice(0, 50).map(c => el("li", {}, `${c.name}: ${c.problems.join("; ")}`)))) : null,
   ].filter(Boolean));
   update();
+}
+
+// Give a test its result without running it. The server keeps the reason with it.
+function markByHand(title, path, body) {
+  const note = el("textarea", { rows: 3, maxLength: 1000, placeholder: "Such as: watched the damper stroke at the box" });
+  const mark = (label, outcome, cls) => button(label, ev => busy(ev.target, async () => {
+    const initials = $("initials").value.trim();
+    if (!initials) throw new Error("Close this and enter your initials at the top first");
+    if (!note.value.trim()) { note.focus(); throw new Error("Say how you checked it, or why it does not apply"); }
+    await jobPost(path, { ...body, outcome, note: note.value, initials });
+    $("dlg").close();
+    toast("Marked by hand", "ok");
+    await refresh();
+  }), cls);
+  openDialog(`Mark ${title}`, [
+    el("p", { cls: "muted flat" }, "This records your own result without running the test. The report shows it was marked by hand."),
+    el("label", { cls: "stack" }, "How you checked it, or why it does not apply", note),
+  ], [mark("N/A", "na", ""), mark("Fail", "fail", "btn-danger"), mark("Pass", "pass", "btn-ok")]);
 }
 
 const stepRows = steps => el("ol", { cls: "step-list" }, ...steps.map(s => el("li", { cls: s.outcome || "waiting" },
@@ -821,4 +843,5 @@ document.addEventListener("DOMContentLoaded", async () => {
   pollRun();
   pollRecording();
   pollHold();
+  pollVav();
 });
