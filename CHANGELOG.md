@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
 ### Added
 - **Functional tests** (**Tests** in Point Checkout): build a test from steps that command points, wait, check readings and ask you questions. Tests use point names, so one test runs on every controller that has those points, on one or on many in turn. Edit, duplicate, or copy them from another job; two examples are included.
 - Every point a test commands is released when it ends, fails, is stopped, or the program closes normally. A test does not start if a point it commands is already overridden at priority 8.
