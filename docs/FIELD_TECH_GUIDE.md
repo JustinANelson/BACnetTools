@@ -40,6 +40,10 @@ Keep the program open while a test runs. If the computer loses power or the netw
 
 Loading applications, firmware and addresses still needs the vendor's tool.
 
+**Restarting a controller:**
+
+Under **Controllers**, choose **Restart**. Its equipment is not controlled until it has started again, so read the warning and release your overrides first. If the controller wants a password, you are asked for it. This is the BACnet password for remote restarts, which may not be the same as its ABT Site or web page login. BACnetTools then waits and tells you when the controller answers again, or to go and check it. If it is refused, restart it with the vendor's tool or at the controller.
+
 **Working on one job with other techs:**
 
 You need a folder that Dropbox or Google Drive syncs to everyone's computer. It will hold controller addresses and results, so check that your organization allows that, and only share it with people who may change the job. Everyone needs the same version of BACnetTools.

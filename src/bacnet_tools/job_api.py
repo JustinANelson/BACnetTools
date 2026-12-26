@@ -101,6 +101,9 @@ from .pointlist import (
 )
 from .recorder import SnapshotTaker, TrendRecorder
 from .release_timer import seconds_left
+from .restart import clean_password
+from .restart import warning as restart_warning
+from .restart_runner import Restarter
 from .snapshot import compare_job_snapshots
 from .startup import OUTCOMES as MARKS
 from .startup import (
@@ -150,6 +153,7 @@ class JobApi:
         self.vav = VavTester(self)
         self.snapshots = SnapshotTaker(self)
         self.trends = TrendRecorder(self)
+        self.restarts = Restarter(self)
         self._syncing = threading.Lock()
 
     def close(self) -> None:
@@ -164,9 +168,9 @@ class JobApi:
     def shutdown(self) -> None:
         """The server is closing: give control back first, then finish the recordings."""
         self.close()
-        for worker in (self.snapshots, self.trends):
+        for worker in (self.snapshots, self.trends, self.restarts):
             worker.stop()
-        for worker in (self.snapshots, self.trends):
+        for worker in (self.snapshots, self.trends, self.restarts):
             worker.stop(wait=5)
 
     # --- GET ---
@@ -183,6 +187,8 @@ class JobApi:
             return self.group.status(), None
         if path == "/api/job/vav/status":
             return self.vav.status(), None
+        if path == "/api/job/restart/status":
+            return self.restarts.status(), None
         if path == "/api/job/recording":
             return {"snapshot": self.snapshots.status(), "trend": self.trends.status()}, None
         job = Job(q.get("job", [""])[0])
@@ -351,6 +357,7 @@ class JobApi:
             "/api/job/controllers/compare": self._compare,
             "/api/job/controllers/add": self._controller_add,
             "/api/job/controllers/check": self._controller_check,
+            "/api/job/controllers/restart": self._controller_restart,
             "/api/job/startup/checklist/save": self._checklist_save,
             "/api/job/startup/checklist/remove": self._checklist_remove,
             "/api/job/startup/checklist/copy": self._checklist_copy,
@@ -650,6 +657,28 @@ class JobApi:
                 device[field] = " ".join(str("" if value is None else value).split())[:200]
         return {"device": job.set_device(name, device)}
 
+    def _controller_restart(self, body: dict) -> dict:
+        """Restart one controller. `password` in the answer means it wants one, or a different one."""
+        if self.mgr.read_only:
+            raise PermissionError("server is in Read-Only Safe Mode")
+        job, name = Job(body["job"]), str(body["controller"])
+        where, password = self._where(job, name), clean_password(body.get("password"))
+        if any(w.running() for w in (self.runner, self.group, self.vav, self.snapshots)):
+            raise ValueError("wait for the test, snapshot or group command to finish first")
+        if self.restarts.running():  # before asking the controller anything, because it may not answer for a while
+            raise ValueError(self.restarts.busy)
+        if not body.get("confirm"):
+            raise NeedsConfirm(restart_warning(name, self._overrides_on(where)))
+        self._verify_identity({"controller": name}, where)
+        return self.restarts.restart(job.path.stem, name, where, password)
+
+    def _overrides_on(self, where: dict) -> int:
+        """How many overrides made here are still active on a controller."""
+        point = {"obj_type": 0, "instance": 0, "prop_id": PROP_PRESENT_VALUE, "priority": PRIORITY}
+        here = {"transport": "ip", "target": where["ip"], "port": where["port"], "dnet": where["dnet"], "dadr": _ledger_dadr(where["dadr"])}
+        key = slot_key(**here, **point)
+        return sum(slot_key(**{f: e[f] for f in here}, **point) == key for e in self.mgr.ledger.active())
+
     # Startup
 
     @staticmethod
@@ -769,10 +798,10 @@ class JobApi:
     def has_override(self, point: dict, where: dict) -> bool:
         return self._our_override(point, where) is not None
 
-    def _verify_identity(self, point: dict, where: dict) -> None:
+    def _verify_identity(self, point: dict, where: dict, timeout: float = 3.0) -> None:
         """Addresses move between devices, so check who answers before writing to it."""
         inst = where["device_instance"]
-        res = read_property(where["ip"], OBJ_DEVICE, inst, PROP_OBJECT_IDENTIFIER, **self._link(where))
+        res = read_property(where["ip"], OBJ_DEVICE, inst, PROP_OBJECT_IDENTIFIER, timeout=timeout, **self._link(where))
         if not res.get("ok") or res.get("value") != (OBJ_DEVICE, inst):
             raise ValueError(f"{where['ip']} is no longer device {inst}. Find {point['controller']} on the network again")
 
@@ -802,6 +831,8 @@ class JobApi:
             if not value.is_integer() or value < 0 or (point["obj_type"] in ("BO", "BV") and value > 1):
                 raise ValueError("choose one of the point's states")
             value, vtype = int(value), "enum" if point["obj_type"] in ("BO", "BV") else "unsigned"
+        if self.restarts.restarting(where):  # it could accept the command and then lose it
+            raise ValueError(f"{point['controller']} is restarting. Wait for it to come back")
         self._verify_identity(point, where)
         before = self.inspect_point(point, where)
         if before["priority_array"] is None:

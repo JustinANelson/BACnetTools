@@ -47,7 +47,7 @@ PROPERTIES = {
 }
 ERROR_CLASSES = {0: "device", 1: "object", 2: "property", 3: "resources", 4: "security",
                  5: "services", 6: "vt", 7: "communication"}
-ERROR_CODES = {9: "invalid-data-type", 31: "unknown-object", 32: "unknown-property",
+ERROR_CODES = {9: "invalid-data-type", 26: "password-failure", 29: "service-request-denied", 31: "unknown-object", 32: "unknown-property",
                37: "value-out-of-range", 40: "write-access-denied"}
 NETWORK_MESSAGES = {
     0: "Who-Is-Router-To-Network", 1: "I-Am-Router-To-Network", 2: "I-Could-Be-Router-To-Network",

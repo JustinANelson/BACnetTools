@@ -25,6 +25,7 @@ analysis, client, and virtual-device tooling suite.
 - **Generic points**: vendor point names matched to an editable, Haystack-style list, from suggestions, by hand, or from an LLM reply the tech approves.
 - **Automatic VAV tests**: damper and reheat valve tests on many boxes, judged against adjustable limits and each box's own airflow setpoint, with issues, a report section and a CSV.
 - **Team jobs (roadmap phase 6, first part)**: jobs shared through a Dropbox or Google Drive folder, with one owner for the points list and a choice when two people change the same setting.
+- **Controller restart**: a confirmed warm start from the Controllers page, with the BACnet password asked for only when needed and never saved.
 
 ## Planned
 See [ROADMAP.md](ROADMAP.md) for the next phases and how they compare with OEM and commissioning tools.

@@ -112,7 +112,7 @@ button:hover, a.btn:hover { border-color: var(--ink); background: var(--panel-al
 button:disabled, button:disabled:hover { background: var(--panel-alt); color: var(--mute); border-color: var(--line); cursor: not-allowed; filter: none; }
 .btn-icon { width: 32px; height: 32px; padding: 0; font-size: 16px; }
 
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], input[type="password"], select {
   background: var(--panel); color: var(--ink);
   border: 1px solid var(--edge); border-radius: 2px;
   padding: 6px 8px; font: inherit;

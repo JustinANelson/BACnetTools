@@ -12,10 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One computer at a time keeps the points list, and another can take it over. A result recorded against an old address, unit or range shows **Retest** once the copies are synced.
 - If two people change the same setting before syncing, both versions are shown and one is chosen for everyone. Notes on the same issue are all kept.
 - A dated backup of the job is kept from before the first sync of each day, in `jobs/backups`.
+- **Restart a controller** (**Controllers** in Point Checkout): after a warning, BACnetTools sends a warm start and watches until the controller answers again, or says that it did not come back. If the controller wants a BACnet password, you are asked for it. The password is kept in memory for that controller only and is never saved.
 - **Site data check**: `scripts/check_site_data.py` refuses job files, captures, points lists, reports and private words before they are committed. It runs in the verification gate, and before each commit with `git config core.hooksPath .githooks`.
 
 ### Changed
 - Version 0.7 and older cannot open a shared job, so everyone on a team needs this version. Jobs that are not shared still open in older versions.
+
+### Fixed
+- `ip reinit` no longer repeats an unanswered request, which could restart a controller twice.
 
 ## [0.7.0] - 2026-12-25
 

@@ -27,6 +27,7 @@ from ..device import (
     PROP_RELINQUISH_DEFAULT,
     PROP_STATE_TEXT,
     PROP_STATUS_FLAGS,
+    PROP_TIME_OF_DEVICE_RESTART,
     PROP_UNITS,
     WRITABLE_OBJECT_TYPES,
     build_acknowledge_alarm,
@@ -945,10 +946,30 @@ def reinitialize_device(
     dadr: bytes = b"",
     invoke_id: int = 1,
 ) -> dict:
-    """Send ReinitializeDevice (0=coldstart, 1=warmstart, etc.)."""
+    """Send ReinitializeDevice (0=coldstart, 1=warmstart, etc.).
+
+    It is sent once: a controller can restart before it answers, and asking again would restart it twice.
+    """
     npdu = build_reinitialize_device(state, invoke_id=invoke_id, password=password, dnet=dnet, dadr=dadr)
     with _open_udp(bind_ip, 0) as sock:
-        return _send_confirmed_on_sock(sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, dnet=dnet, dadr=dadr)
+        return _send_confirmed_on_sock(
+            sock, target_ip, target_port, npdu, invoke_id, timeout=timeout, retries=0, dnet=dnet, dadr=dadr)
+
+
+def read_restart_time(
+    target_ip: str,
+    device_instance: int,
+    *,
+    target_port: int = DEFAULT_BIP_PORT,
+    timeout: float = 3.0,
+    dnet: int | None = None,
+    dadr: bytes = b"",
+) -> bytes | None:
+    """When a device last started, still encoded, to compare with a later answer. None if it does not say."""
+    npdu = build_read_property(1, OBJ_DEVICE, device_instance, PROP_TIME_OF_DEVICE_RESTART, dnet=dnet, dadr=dadr)
+    with _open_udp("0.0.0.0", 0) as sock:
+        apdu, _src = _request_apdu(sock, target_ip, target_port, npdu, 1, timeout=timeout, dnet=dnet, dadr=dadr)
+    return apdu.body if apdu.pdu_type == bacnet.PDU_COMPLEX_ACK else None
 
 
 def device_communication_control(

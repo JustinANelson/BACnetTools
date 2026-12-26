@@ -98,6 +98,7 @@ async function openJob(slug) {
   showTab(job.points.length ? "checkout" : "list");
   if (!job.points.length) $("import-box").open = true;
   render();
+  watchRestart(true); // one may still be going from before the page was opened
 }
 
 async function reload(slug = job.job) {
@@ -561,7 +562,49 @@ function renderControllers() {
     el("td", {}, c.binding ? where(c.binding) : el("span", { cls: "pill warn" }, "not found yet")),
     ...deviceCells(c),
     el("td", { cls: "actions-cell" }, button(c.binding ? "Change" : "Link by hand", () => linkController(c)),
-      c.binding && button("Compare with list", ev => busy(ev.target, () => compareController(c.name)))))));
+      c.binding && button("Compare with list", ev => busy(ev.target, () => compareController(c.name))),
+      c.binding && button("Restart", ev => busy(ev.target, () => restartController(c.name)))))));
+}
+
+// Restart: the controller says if it wants a password, so nobody is asked for one that is not needed
+async function restartController(name, password) {
+  const r = await jobPost("controllers/restart", { controller: name, confirm: password !== undefined, password });
+  if (r.confirm) {
+    openDialog(`Restart ${name}?`, [el("p", { cls: "note warn" }, r.confirm)],
+      [button("Restart", ev => busy(ev.target, () => restartController(name, "")), "btn-danger")]);
+  } else if (r.password) {
+    $("dlg").close();
+    const input = el("input", { type: "password", autocomplete: "new-password", maxLength: 20 });
+    openDialog(`Password for ${name}`, [
+      el("p", {}, r.password), el("label", { cls: "stack" }, "BACnet password", input),
+      el("p", { cls: "muted" }, "It is remembered until BACnetTools closes and never saved. BACnet usually sends it unencrypted, so other devices on the network may be able to see it."),
+    ], [button("Restart", ev => busy(ev.target, async () => {
+      if (!input.value) throw new Error("Enter the password");
+      await restartController(name, input.value);
+    }), "btn-primary")]);
+    input.focus();
+  } else {
+    $("dlg").close();
+    await watchRestart();
+  }
+}
+let restartTimer = null;
+async function watchRestart(quiet = false) {
+  clearTimeout(restartTimer);
+  const note = $("restart-note");
+  let r;
+  try { r = await getJson("/api/job/restart/status"); } catch { r = null; }
+  if (r && !r.running) {
+    if (!r.outcome || quiet) { note.hidden = true; return; }
+    note.className = `note ${r.outcome === "back" ? "ok" : "warn"}`;
+    note.textContent = r.text;
+    toast(r.text, r.outcome === "back" ? "ok" : "warn");
+    return;
+  }
+  note.hidden = false;
+  note.className = "note warn";
+  note.textContent = r ? `${r.controller} is restarting. Waiting for it to answer...` : "Lost contact with BACnetTools. Trying again...";
+  restartTimer = setTimeout(watchRestart, 2000);
 }
 $("find-form").onsubmit = ev => {
   ev.preventDefault();
