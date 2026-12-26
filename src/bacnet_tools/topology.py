@@ -212,14 +212,16 @@ def render_topology_mermaid(topo: dict) -> str:
 
 def render_topology_svg(topo: dict) -> str:
     """Render topology dict as a deterministic, self-contained inline SVG diagram."""
+    # The page's colors, or plain light ones when the drawing is saved on its own
+    ink, live, edge = "var(--ink,#1b1e1c)", "var(--live,#23566e)", "var(--edge,#868d86)"
     cols: list[tuple[str, list[tuple[str, str, str]]]] = [
-        ("Subnets", [(f"sub:{s}", s, "#2563eb") for s in topo.get("subnets", [])]),
+        ("Subnets", [(f"sub:{s}", s, ink) for s in topo.get("subnets", [])]),
         ("BBMDs / Routers", (
-            [(f"b:{b['ip']}", f"BBMD {b['ip']}", "#7c3aed") for b in topo.get("bbmds", [])]
-            + [(f"r:{r['ip']}", f"Rtr {r['ip']}", "#0891b2") for r in topo.get("routers", [])]
+            [(f"b:{b['ip']}", f"BBMD {b['ip']}", live) for b in topo.get("bbmds", [])]
+            + [(f"r:{r['ip']}", f"Rtr {r['ip']}", live) for r in topo.get("routers", [])]
         )),
-        ("Networks", [(f"net:{n}", f"NET {n}", "#d97706") for n in topo.get("networks", [])]),
-        ("Devices", [(f"d:{d['instance']}", f"Dev {d['instance']}", "#059669") for d in topo.get("devices", [])]),
+        ("Networks", [(f"net:{n}", f"NET {n}", edge) for n in topo.get("networks", [])]),
+        ("Devices", [(f"d:{d['instance']}", f"Dev {d['instance']}", edge) for d in topo.get("devices", [])]),
     ]
     col_x = [24, 240, 470, 680]
     node_w, node_h, gap_y = 175, 34, 14
@@ -232,22 +234,22 @@ def render_topology_svg(topo: dict) -> str:
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="100%" height="{height}" role="img" aria-label="BACnet network topology">'
-        '<rect width="100%" height="100%" rx="8" fill="#0f172a"/>'
+        '<rect width="100%" height="100%" fill="var(--panel-alt,#eceeea)"/>'
     ]
 
     for cidx, (title, items) in enumerate(cols):
         cx = col_x[cidx]
         parts.append(
-            f'<text x="{cx}" y="26" fill="#94a3b8" font-family="system-ui,sans-serif" '
+            f'<text x="{cx}" y="26" fill="var(--mute,#565c57)" font-family="Bahnschrift,system-ui,sans-serif" '
             f'font-size="12" font-weight="600">{html.escape(title)}</text>'
         )
         for ridx, (key, label, color) in enumerate(items):
             y = 42 + ridx * (node_h + gap_y)
             pos[key] = (cx, y)
             parts.append(
-                f'<rect x="{cx}" y="{y}" width="{node_w}" height="{node_h}" rx="6" '
-                f'fill="#1e293b" stroke="{color}" stroke-width="1.5"/>'
-                f'<text x="{cx + 10}" y="{y + 22}" fill="#e2e8f0" '
+                f'<rect x="{cx}" y="{y}" width="{node_w}" height="{node_h}" '
+                f'fill="var(--panel,#fcfcfb)" stroke="{color}" stroke-width="1.5"/>'
+                f'<text x="{cx + 10}" y="{y + 22}" fill="var(--ink,#1b1e1c)" '
                 f'font-family="ui-monospace,monospace" font-size="11">{html.escape(label[:22])}</text>'
             )
 
@@ -261,7 +263,7 @@ def render_topology_svg(topo: dict) -> str:
         x2, y2 = p2[0], p2[1] + node_h / 2
         if p1[0] == p2[0]:
             x1 = x2 = p1[0] + node_w / 2
-        stroke = "#a78bfa" if e.get("kind") == "bdt" else "#64748b"
+        stroke = "var(--live,#23566e)" if e.get("kind") == "bdt" else "var(--edge,#868d86)"
         dash = ' stroke-dasharray="4 3"' if e.get("kind") == "bdt" else ""
         edge_lines.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{stroke}" stroke-width="1.2"{dash}/>')
 

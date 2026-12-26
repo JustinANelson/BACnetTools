@@ -10,7 +10,7 @@ Double-click **`BACnetTools.bat`** (or run `python -m bacnet_tools ui --open`).
 - **Tools & Diagnostics**: Pick your USB-RS485 COM port, run **Auto-Detect Baud**, or check **System & Non-Admin** status.
 
 ## 2. Check Out Points on a Job
-Open **Point Checkout** in the sidebar (BACnet/IP controllers, including those behind a router).
+Open **Point Checkout** in the row of tabs at the top (BACnet/IP controllers, including those behind a router).
 
 1. **Start a job** for the building, then import the points list: paste the cells from Excel or choose a CSV file. **Blank template** gives you a starter VAV list. The controller and point name columns are required. Device instance, address, units, range and tolerance are used if present, and your own columns are kept.
 2. For repeated equipment, set up one controller and use **Copy a controller**.
@@ -80,6 +80,14 @@ reason. Functional tests have the same button. The report shows these were marke
 
 Commands are released when their time is up, but only while the program is open and the computer is awake. Points someone else has overridden at priority 8 are left alone.
 
+**Overriding a point for a set time:**
+
+Next to each command, **When to release** offers 2 minutes, 30 minutes, 1, 2 or 8 hours, or your own time up to 480 minutes. The yellow bar counts down to the next release.
+
+- Commanding the point again starts a new time. Choosing **When I release it** removes the limit.
+- Timed overrides need the program open and the computer awake. If the computer sleeps, they are released when it wakes and can reach the controller. Closing the program normally releases them early.
+- If the computer crashes, the override stays on the controller. It is listed the next time you start the program; use **Release all** once you are at the right site.
+
 **Finishing a job:**
 
 - **Issues** lists everything that failed. Passing the point or test closes its issue. Add your own for things like missing access, and use **Assigned to** for whoever has to fix it.
@@ -97,6 +105,7 @@ python -m bacnet_tools scan                             # Find all BACnet/IP con
 python -m bacnet_tools points 192.168.10.21             # List all points on a controller
 python -m bacnet_tools get 192.168.10.21 ai 1           # Read Analog Input 1 present-value
 python -m bacnet_tools set 192.168.10.21 av 1 72.5      # Override Analog Value 1 at Priority 8
+python -m bacnet_tools set 192.168.10.21 ao 4 100 --minutes 30  # Hold for 30 minutes, then release
 python -m bacnet_tools release 192.168.10.21 av 1       # Release Priority 8 override back to Auto
 
 python -m bacnet_tools doctor                           # Check COM ports, UDP 47808, & permissions

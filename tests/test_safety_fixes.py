@@ -12,11 +12,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bacnet_tools import bacnet, decode
+from bacnet_tools import bacnet, decode, release_timer
 from bacnet_tools import device as dv
 from bacnet_tools.bip import client
 from bacnet_tools.bip.bvlc import decode_bvlc, encode_unicast_npdu
-from bacnet_tools.ledger import OverrideLedger, applied_writes
+from bacnet_tools.ledger import OverrideLedger, applied_writes, timed_slots
 from bacnet_tools.ledger_store import PersistentOverrideLedger
 from bacnet_tools.mstp.live import DeviceController, LiveSession
 from bacnet_tools.mstp.mstp_node import MstpMasterNode, MstpNodeConfig
@@ -453,6 +453,98 @@ class LedgerWebTests(WebCase):
         self.assertEqual(len(self.active()), 1)
 
 
+class TimedOverrideTests(WebCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: self.mgr.timer.close())
+
+    def later(self, minutes):
+        """Move the timer's clock on."""
+        end = release_timer.until_iso(minutes)
+        patch = mock.patch.object(release_timer, "now_iso", lambda: end)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def released(self, wait=10):
+        end = time.monotonic() + wait
+        while self.active() and time.monotonic() < end:
+            time.sleep(0.05)
+        return not self.active()
+
+    def write(self, value=88, **kw):
+        return self.req("POST", "/api/ip/write", self.point_body(value=value, priority=8, **kw))
+
+    def test_released_when_the_time_is_up_and_not_before(self):
+        self.assertTrue(self.write(minutes=30)[1]["ok"])
+        self.assertTrue(1790 <= self.active()[0]["left"] <= 1800)
+        time.sleep(release_timer.POLL_S * 3)
+        self.assertEqual(self.point.value, 88.0)
+        self.later(31)
+        self.assertTrue(self.released())
+        self.assertEqual((self.point.value, self.point.active_priority()), (70.0, None))
+
+    def test_the_last_command_sets_the_time(self):
+        self.write(minutes=2)
+        self.write(value=89, minutes=480)
+        self.assertEqual([e["left"] is None for e in self.active()], [True, False])
+        self.later(5)
+        time.sleep(release_timer.POLL_S * 3)
+        self.assertEqual(self.point.value, 89.0)
+        self.write(value=90)  # no time limit any more
+        self.assertEqual({e["left"] for e in self.active()}, {None})
+
+    def test_bad_times_are_refused_before_anything_is_written(self):
+        for minutes in (0, -1, 481, "soon", "nan"):
+            self.assertEqual(self.write(minutes=minutes)[0], 400, minutes)
+        self.assertEqual(self.req("POST", "/api/ip/write", self.point_body(value=1, prop_id=104, minutes=2))[0], 400)
+        self.assertEqual((self.point.value, self.active()), (70.0, []))
+
+    def test_a_failed_release_is_tried_again(self):
+        real, fails = self.mgr.timer.send, [ValueError("busy")]
+
+        def send(entry):
+            if fails:
+                raise fails.pop()
+            real(entry)
+
+        with mock.patch.object(release_timer, "RETRY_S", 1.0), mock.patch.object(self.mgr.timer, "send", send):
+            self.write(minutes=2)
+            self.later(3)
+            end = time.monotonic() + 5
+            while not self.active()[0]["release_error"] and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertEqual(self.active()[0]["release_error"], "busy")
+            self.assertTrue(self.released())
+        self.assertEqual(self.point.value, 70.0)
+
+    def test_another_controller_at_the_same_address_is_left_alone(self):
+        inst = self.dev.device.instance
+        self.write(minutes=2, device_instance=inst)
+        self.dev.device.instance = inst + 1
+        with self.assertRaisesRegex(ValueError, "no longer device"):
+            self.mgr.timer.send(self.mgr.ledger.active()[0])
+        self.assertEqual(self.point.value, 88.0)
+        self.dev.device.instance = inst
+        self.later(3)
+        self.assertTrue(self.released())
+
+    def test_closing_releases_timed_overrides_only(self):
+        self.write(minutes=480)
+        self.mgr.timer.close()
+        self.assertEqual((self.point.value, self.active()), (70.0, []))
+        self.write()
+        self.mgr.timer.close()
+        self.assertEqual((self.point.value, len(self.active())), (88.0, 1))
+
+    def test_an_earlier_session_is_not_released_by_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.db"
+            first = PersistentOverrideLedger(path)
+            first.record(target="10.0.0.1", obj_type="av", instance=1, priority=8, until_iso="2020-01-01T00:00:00+00:00")
+            self.assertEqual(len(timed_slots(first.active())), 1)
+            self.assertEqual(timed_slots(PersistentOverrideLedger(path).active()), [])
+
+
 class LedgerModelTests(unittest.TestCase):
     def test_slot_matching_normalizes_names_and_addresses(self):
         led = OverrideLedger()
@@ -521,6 +613,15 @@ class ShellLedgerTests(DeviceCase):
             self.assertIn("skipping 1", self.run_lines(later, "release_all"))
             self.assertEqual(pt.value, 81.0)
             self.run_lines(later, "release-all all")
+            self.assertEqual((pt.value, later.ledger.active()), (70.0, []))
+
+            later.target_ip, later.port = "127.0.0.1", d.port
+            self.assertIn("error: release after 1 to 480", self.run_lines(later, "set av 1 82 for 999"))
+            self.assertIn("error: something is missing", self.run_lines(later, "set av"))
+            self.assertIn("released in 30 min", self.run_lines(later, "set av 1 82 for 30"))
+            self.assertIn("s left", self.run_lines(later, "ledger"))
+            self.assertEqual(pt.value, 82.0)
+            later.timer.close()  # quitting
             self.assertEqual((pt.value, later.ledger.active()), (70.0, []))
 
 

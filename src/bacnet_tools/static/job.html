@@ -16,32 +16,32 @@ try {
 <body class="job-page">
 <header class="topbar">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true">BT</span>
+    <span class="brand-mark">BACnetTools</span>
     <div>
       <h1 id="job-title">Point Checkout</h1>
       <div class="brand-sub" id="job-sub">Choose or start a job</div>
     </div>
   </div>
-  <nav class="job-tabs" id="tabs" aria-label="Job" hidden>
-    <button type="button" class="nav-btn" data-tab="startup">Startup</button>
-    <button type="button" class="nav-btn" data-tab="checkout" aria-current="page">Checkout</button>
-    <button type="button" class="nav-btn" data-tab="tests">Tests</button>
-    <button type="button" class="nav-btn" data-tab="vav">VAV tests</button>
-    <button type="button" class="nav-btn" data-tab="balance">Balancing</button>
-    <button type="button" class="nav-btn" data-tab="group">Group control</button>
-    <button type="button" class="nav-btn" data-tab="issues" id="tab-issues-btn">Issues</button>
-    <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
-    <button type="button" class="nav-btn" data-tab="trends">Trends</button>
-    <button type="button" class="nav-btn" data-tab="report">Report</button>
-    <button type="button" class="nav-btn" data-tab="list">Points list</button>
-    <button type="button" class="nav-btn" data-tab="controllers">Controllers</button>
-  </nav>
   <div class="top-actions">
     <label class="row-gap">Initials <input type="text" id="initials" maxlength="8" size="5" autocomplete="off"></label>
     <button type="button" id="change-job" hidden>Change job</button>
     <a class="btn" href="/">Workbench</a>
   </div>
 </header>
+<nav class="tabs" id="tabs" aria-label="Job" hidden>
+  <button type="button" class="nav-btn" data-tab="list">Points list</button>
+  <button type="button" class="nav-btn" data-tab="controllers">Controllers</button>
+  <button type="button" class="nav-btn" data-tab="startup">Startup</button>
+  <button type="button" class="nav-btn group-start" data-tab="checkout">Checkout</button>
+  <button type="button" class="nav-btn" data-tab="tests">Tests</button>
+  <button type="button" class="nav-btn" data-tab="vav">VAV tests</button>
+  <button type="button" class="nav-btn" data-tab="balance">Balancing</button>
+  <button type="button" class="nav-btn" data-tab="group">Group control</button>
+  <button type="button" class="nav-btn group-start" data-tab="issues" id="tab-issues-btn">Issues</button>
+  <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
+  <button type="button" class="nav-btn" data-tab="trends">Trends</button>
+  <button type="button" class="nav-btn" data-tab="report">Report</button>
+</nav>
 
 <div class="alerts">
 <div id="override-bar" class="override-bar" role="status" hidden>
@@ -189,7 +189,7 @@ try {
       <div class="group-bar-form">
         <label>Point <select id="group-point"></select></label>
         <div class="stack"><label for="group-value">Value</label><div class="row-gap"><input type="number" id="group-value" step="any"><span class="row-gap" id="group-quick"></span></div></div>
-        <label>Release after (minutes) <input type="number" id="group-minutes" min="1" max="480" value="60"></label>
+        <div class="stack"><span>When to release</span><div id="group-hold"></div></div>
         <div class="row-gap"><button class="btn-primary big" id="group-go">Command</button><button type="button" class="big" id="group-release">Release</button></div>
       </div>
       <div id="group-result" hidden></div>

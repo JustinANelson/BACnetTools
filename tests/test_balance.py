@@ -300,6 +300,15 @@ class GroupCommandTests(BalancingCase):
         with self.assertRaisesRegex(ValueError, "matched to Reheat valve"):
             self.start(point="role:reheat")
 
+    def test_a_single_command_can_be_timed(self):
+        p = next(p for p in self.state(self.slug)["points"] if p["controller"] == "V1" and p["name"] == "Flow SP")
+        self.go("point/command", point=p["id"], address=p["address"], value=500, minutes=2)
+        left = self.go("balance/read", controller="V1")["points"]["flow_sp"]["left"]
+        self.assertTrue(110 <= left <= 120)
+        self.assertEqual(self.mgr.ledger.active()[0]["device"], 77)
+        self.mgr.timer.close()
+        self.assertEqual(self.setpoint("V1"), 300)
+
     def test_several_points_are_held_together(self):
         self.start()
         self.start(point="{controller} K", value=2, controllers=["V1"])

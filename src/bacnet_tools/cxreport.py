@@ -333,31 +333,31 @@ def render_job_report(data: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Commissioning report - {_esc(data['name'])}</title>
 <style>
-:root{{color-scheme:light;--ink:#17202e;--mute:#5e6a7c;--line:#cfd6e1;--accent:#1565c0}}
+:root{{color-scheme:light;--ink:#1b1e1c;--mute:#565c57;--line:#c6cac3;--live:#23566e}}
 *{{box-sizing:border-box}}
-body{{margin:0;background:#fff;color:var(--ink);font:13px/1.45 system-ui,-apple-system,sans-serif}}
+body{{margin:0;background:#fff;color:var(--ink);font:13.5px/1.45 Bahnschrift,"DIN Alternate","Roboto","Segoe UI",system-ui,sans-serif}}
 main{{max-width:1060px;margin:0 auto;padding:24px}}
-h1{{margin:0;font-size:24px}} h2{{margin:28px 0 8px;font-size:18px;border-bottom:2px solid var(--ink);padding-bottom:4px}}
+h1{{margin:0;font-size:30px;line-height:1.15}} h2{{margin:28px 0 8px;font-size:18px;border-bottom:2px solid var(--ink);padding-bottom:4px}}
 h3{{margin:18px 0 6px;font-size:14.5px}} h4{{margin:12px 0 4px;font-size:13px}} small{{font-weight:400;color:var(--mute)}}
 p{{margin:6px 0}} .notes{{white-space:pre-wrap}} .muted{{color:var(--mute)}}
 .top{{display:flex;justify-content:space-between;align-items:start;gap:16px}}
-button{{font:inherit;padding:8px 14px;border:1px solid var(--accent);border-radius:7px;background:var(--accent);color:#fff;cursor:pointer;white-space:nowrap}}
+button{{font:inherit;padding:8px 14px;border:1px solid var(--ink);border-radius:2px;background:var(--ink);color:#fff;cursor:pointer;white-space:nowrap}}
 dl{{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;margin:14px 0}} dt{{color:var(--mute)}} dd{{margin:0;overflow-wrap:anywhere}}
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0}}
-.tiles div{{border:1px solid var(--line);border-radius:8px;padding:10px 14px}} .tiles span{{display:block;color:var(--mute)}} .tiles b{{font-size:20px}}
-.box{{border:1px solid;border-radius:8px;padding:10px 14px}} .box ul{{margin:4px 0 0;padding-left:20px}}
-.box.ok{{color:#1b7a38;background:#e9f7ee}} .box.bad{{color:#8a5300;background:#fff4de}}
+.tiles div{{border-top:2px solid var(--ink);padding:6px 0}} .tiles span{{display:block;color:var(--mute)}} .tiles b{{font-size:24px}}
+.box{{padding:10px 14px}} .box ul{{margin:4px 0 0;padding-left:20px}}
+.box.ok{{color:#17653a;background:#d6ebda}} .box.bad{{color:#933800;background:#ffdfc4}}
 .wide{{overflow-x:auto}}
 table{{width:100%;border-collapse:collapse;font-size:12px}} th,td{{text-align:left;vertical-align:top;padding:5px 7px;border-bottom:1px solid var(--line);overflow-wrap:break-word}}
 th{{color:var(--mute);font-weight:600}} thead{{display:table-header-group}} tr{{break-inside:avoid}}
 .issues td:nth-child(4),.issues td:nth-child(6){{min-width:200px}}
-.pill{{display:inline-block;white-space:nowrap;padding:1px 8px;border:1px solid var(--line);border-radius:99px;font-weight:600}}
-.pill.ok{{color:#1b7a38;border-color:#1b7a38}} .pill.bad{{color:#c62828;border-color:#c62828}} .pill.warn{{color:#8a5300;border-color:#8a5300}}
+.pill{{display:inline-block;white-space:nowrap;padding:1px 8px;border:1px solid var(--line);border-radius:2px;font-weight:600}}
+.pill.ok{{color:#17653a;border-color:#17653a}} .pill.bad{{color:#b3141b;border-color:#b3141b}} .pill.warn{{color:#933800;border-color:#933800}}
 .trend{{margin:0 0 10px;break-inside:avoid}} .trend figcaption span{{color:var(--mute)}}
 .trend-plot{{position:relative;padding-left:52px}} .trend-plot svg{{display:block;width:100%;height:84px;overflow:visible}}
 .trend-plot>span{{position:absolute;left:0;width:46px;text-align:right;font-size:11px;color:var(--mute)}} .hi{{top:-3px}} .mid{{top:34px}} .lo{{bottom:-3px}}
 .trend path{{fill:none;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}}
-.trend .grid{{stroke:var(--line);stroke-width:1}} .trend .line{{stroke:var(--accent);stroke-width:2}}
+.trend .grid{{stroke:var(--line);stroke-width:1}} .trend .line{{stroke:var(--live);stroke-width:2}}
 .trend-axis{{display:flex;justify-content:space-between;padding-left:52px;font-size:11px;color:var(--mute)}}
 .sign div{{display:grid;grid-template-columns:2fr 2fr 3fr 1fr;gap:18px;margin-top:44px;break-inside:avoid}} .sign span{{border-top:1px solid var(--ink);padding-top:3px;color:var(--mute)}}
 h2,h3,h4{{break-after:avoid}}

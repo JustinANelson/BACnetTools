@@ -43,11 +43,18 @@ from .bip.foreign import parse_bbmd
 from .bip.live import BipDeviceController, BipLiveSession, _parse_addr, udp_source, virtual_lan_source
 from .bip.scenarios import BIP_SCENARIOS
 from .bip.sim import simulate_bip
-from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE, BacnetPoint, VirtualDevice
+from .device import (
+    OBJ_DEVICE,
+    OBJECT_TYPE_BY_NAME,
+    PROP_OBJECT_IDENTIFIER,
+    PROP_PRESENT_VALUE,
+    BacnetPoint,
+    VirtualDevice,
+)
 from .doctor import list_network_interfaces, run_doctor
 from .html_report import render_html_report
 from .job_api import CSV_TYPE, JobApi
-from .ledger import OverrideLedger, applied_writes, is_release, release_command
+from .ledger import OUT_OF_SERVICE, OverrideLedger, applied_writes, hold_minutes, is_release, release_command
 from .mstp.analysis import AnalysisConfig, analyze
 from .mstp.compare import compare as compare_mstp
 from .mstp.live import DeviceController, LiveSession, open_serial, serial_source, virtual_bus_source
@@ -58,6 +65,7 @@ from .mstp.serial_io import detect_baud, list_serial_ports
 from .mstp.sim import simulate
 from .pcapio import parse_capture_bytes
 from .profiles import delete_profile, list_profiles, save_profile
+from .release_timer import ReleaseTimer, until_iso
 from .siemens.adapters import parse_p2_pcap_bytes, scan_p2_hosts
 from .siemens.p1 import P1Burst, analyze_p1_bursts
 from .siemens.p2 import analyze_p2_packets
@@ -133,29 +141,67 @@ class WorkbenchManager:
         self.token = secrets.token_urlsafe(32)
         self.read_only = bool(read_only)
         self.read_only_locked = bool(read_only)
+        self.timer = ReleaseTimer(self.ledger, self._timed_release)
         self.jobs = JobApi(self)
 
-    def track_write(self, *, value, value_type=None, old_value=None, confirmed: bool = True, **slot) -> None:
-        """Reflect a write in the ledger: a new override, or the release of an existing one."""
+    def track_write(self, *, value, value_type=None, old_value=None, confirmed: bool = True, minutes: float | None = None,
+                    device: int | None = None, **slot) -> None:
+        """Reflect a write in the ledger: a new override, or the release of an existing one. `minutes` limits how long it lasts."""
         if is_release(slot["prop_id"], value, value_type):
             if confirmed:
                 self.ledger.release_slot(**slot)
             return
         self.ledger.record(
             ts_iso=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-            old_value=old_value, new_value=value, confirmed=confirmed, **slot,
+            old_value=old_value, new_value=value, confirmed=confirmed, until_iso=until_iso(minutes), device=device, **slot,
         )
+        if minutes is not None:
+            self.timer.start()
 
-    def tracked_write(self, send, *, value, value_type=None, old_value=None, **slot) -> dict:
+    def tracked_write(self, send, *, value, value_type=None, old_value=None, minutes: float | None = None,
+                      device: int | None = None, **slot) -> dict:
         """Run `send()` and track it; an unanswered write is tracked as unconfirmed."""
+        if minutes is not None and slot["prop_id"] not in (PROP_PRESENT_VALUE, OUT_OF_SERVICE):
+            raise ValueError("only a value or out of service can be released later")
+        timing = {"minutes": minutes, "device": device}
         try:
             res = send()
         except TimeoutError:
-            self.track_write(value=value, value_type=value_type, old_value=old_value, confirmed=False, **slot)
+            self.track_write(value=value, value_type=value_type, old_value=old_value, confirmed=False, **timing, **slot)
             raise
         if res.get("ok"):
-            self.track_write(value=value, value_type=value_type, old_value=old_value, **slot)
+            self.track_write(value=value, value_type=value_type, old_value=old_value, **timing, **slot)
         return res
+
+    def _timed_release(self, e: dict) -> None:
+        """Release one entry later on, when the address may have moved to another device."""
+        if e["transport"] == "ip" and e["device"] is not None:
+            where = {"target_port": int(e["port"] or DEFAULT_BIP_PORT), "dnet": e["dnet"], "dadr": _parse_dadr(e["dadr"])}
+            who = read_property(str(e["target"]), OBJ_DEVICE, e["device"], PROP_OBJECT_IDENTIFIER, **where)
+            if not who.get("ok") or who.get("value") != (OBJ_DEVICE, e["device"]):
+                raise ValueError(f"{e['target']} is no longer device {e['device']}")
+        self._send_release(e)
+
+    def _send_release(self, e: dict) -> None:
+        cmd = release_command(e)
+        if e["transport"] == "mstp":
+            sess = self.get_session()
+            if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
+                raise ValueError("no active MS/TP session")
+            if e["link"] and e["link"] != _mstp_link(sess):
+                raise ValueError(f"written on MS/TP trunk {e['link']}, but {_mstp_link(sess)} is active")
+            res = sess.device.write_peer_property(
+                int(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), int(e["prop_id"]),
+                cmd["value"], value_type=cmd["value_type"], priority=cmd["priority"],
+            )
+        else:
+            res = write_property(
+                str(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), cmd["value"],
+                prop_id=int(e["prop_id"]), value_type=cmd["value_type"], priority=cmd["priority"],
+                target_port=int(e["port"] or DEFAULT_BIP_PORT), dnet=e["dnet"], dadr=_parse_dadr(e["dadr"]),
+            )
+        if not res.get("ok"):
+            raise ValueError(res.get("error") or "write failed")
 
     def release_overrides(self, ids: list[int] | None = None) -> dict:
         """Release active overrides: the given ids, or everything written in this session.
@@ -170,35 +216,17 @@ class WorkbenchManager:
         else:
             wanted = {int(i) for i in ids}
             chosen = [e for e in entries if e["id"] in wanted]
-        sess = self.get_session()
         released: list[int] = []
         failed: list[dict] = []
         for e in chosen:
             if e["id"] not in {a["id"] for a in self.ledger.active()}:
                 released.append(e["id"])  # an earlier release covered the same priority slot
                 continue
-            cmd = release_command(e)
             slot = {k: e[k] for k in (
                 "transport", "target", "port", "dnet", "dadr", "obj_type", "instance", "prop_id", "priority", "link",
             )}
             try:
-                if e["transport"] == "mstp":
-                    if sess is None or getattr(sess, "protocol", "") != "mstp" or sess.device is None:
-                        raise ValueError("no active MS/TP session")
-                    if e["link"] and e["link"] != _mstp_link(sess):
-                        raise ValueError(f"written on MS/TP trunk {e['link']}, but {_mstp_link(sess)} is active")
-                    res = sess.device.write_peer_property(
-                        int(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), int(e["prop_id"]),
-                        cmd["value"], value_type=cmd["value_type"], priority=cmd["priority"],
-                    )
-                else:
-                    res = write_property(
-                        str(e["target"]), _parse_obj_type(e["obj_type"]), int(e["instance"]), cmd["value"],
-                        prop_id=int(e["prop_id"]), value_type=cmd["value_type"], priority=cmd["priority"],
-                        target_port=int(e["port"] or DEFAULT_BIP_PORT), dnet=e["dnet"], dadr=_parse_dadr(e["dadr"]),
-                    )
-                if not res.get("ok"):
-                    raise ValueError(res.get("error") or "write failed")
+                self._send_release(e)
             except Exception as exc:  # keep going: one dead controller must not block the rest
                 failed.append({"id": e["id"], "error": str(exc)})
                 continue
@@ -391,7 +419,8 @@ def make_handler(session_or_mgr):
             elif url.path == "/api/safe-mode":
                 self._json({"read_only": mgr.read_only, "locked": mgr.read_only_locked})
             elif url.path == "/api/ledger":
-                active = mgr.ledger.active()
+                timed = mgr.timer.status()
+                active = [{**e, **timed.get(e["id"], {"left": None, "release_error": ""})} for e in mgr.ledger.active()]
                 self._json({
                     "entries": mgr.ledger.all_entries(), "active": active,
                     "active_count": len(active), "error": mgr.ledger.error,
@@ -854,6 +883,7 @@ def make_handler(session_or_mgr):
                     prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
                     slot = _ip_slot(body)
                     vtype = body.get("value_type") or None
+                    minutes = hold_minutes(body.get("minutes"))
                     res = mgr.tracked_write(
                         lambda: write_property(
                             slot["target"],
@@ -869,7 +899,8 @@ def make_handler(session_or_mgr):
                             dnet=slot["dnet"],
                             dadr=_parse_dadr(body.get("dadr")),
                         ),
-                        value=body["value"], value_type=vtype, old_value=body.get("old_value"), priority=prio, **slot,
+                        value=body["value"], value_type=vtype, old_value=body.get("old_value"), priority=prio, minutes=minutes,
+                        device=int(body["device_instance"]) if body.get("device_instance") not in (None, "") else None, **slot,
                     )
                     self._json(res)
                     return
@@ -911,6 +942,7 @@ def make_handler(session_or_mgr):
                         prop = int(body.get("prop_id", PROP_PRESENT_VALUE))
                         prio = int(body["priority"]) if body.get("priority") not in (None, "") else None
                         vtype = body.get("value_type") or None
+                        minutes = hold_minutes(body.get("minutes"))
                         res = mgr.tracked_write(
                             lambda: sess.device.write_peer_property(
                                 dst, _parse_obj_type(body["obj_type"]), int(body["instance"]), prop, body["value"],
@@ -918,7 +950,7 @@ def make_handler(session_or_mgr):
                             ),
                             value=body["value"], value_type=vtype, old_value=body.get("old_value"),
                             transport="mstp", target=str(dst), link=_mstp_link(sess), obj_type=body["obj_type"],
-                            instance=int(body["instance"]), prop_id=prop, priority=prio,
+                            instance=int(body["instance"]), prop_id=prop, priority=prio, minutes=minutes,
                         )
                         self._json(res)
                         return
@@ -1015,6 +1047,7 @@ class WorkbenchServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         if self.workbench_mgr is not None:
             self.workbench_mgr.jobs.shutdown()  # releases whatever a running test has commanded
+            self.workbench_mgr.timer.close()
         super().server_close()
 
 

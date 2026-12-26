@@ -17,6 +17,7 @@ from .bip.report import bip_packets_csv, bip_timeline_csv, render_bip_text
 from .bip.scenarios import BIP_SCENARIOS
 from .bip.sim import simulate_bip
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE
+from .ledger import hold_minutes
 from .mstp.analysis import AnalysisConfig, analyze
 from .mstp.compare import compare, render_compare
 from .mstp.report import frames_csv, render_text, timeline_csv
@@ -291,7 +292,34 @@ def cmd_set(args) -> int:
         value=args.value, prop=args.prop, type=args.type, priority=args.priority,
         port=args.port, dnet=args.dnet, dadr=args.dadr, timeout=args.timeout,
     )
-    return cmd_ip_write(ns)
+    minutes = hold_minutes(args.minutes)
+    if minutes is None:
+        return cmd_ip_write(ns)
+    if args.prop != PROP_PRESENT_VALUE:
+        raise ValueError("--minutes only works on the present value")
+    try:
+        code = cmd_ip_write(ns)
+    except TimeoutError as exc:  # it may still have worked, so it has to be released as well
+        print(f"{exc}; releasing it in case it took effect", file=sys.stderr)
+        code = 1
+    else:
+        if code:
+            return code
+        print(f"Holding for {minutes:g} min. Keep this window open, or press Ctrl+C to release it now")
+        try:
+            time.sleep(minutes * 60)
+        except KeyboardInterrupt:
+            print()
+    for attempt in range(3):
+        try:
+            if cmd_release(args) == 0:
+                return code
+        except OSError as exc:
+            print(f"not released yet: {exc}", file=sys.stderr)
+        if attempt < 2:
+            time.sleep(2)
+    print(f"STILL OVERRIDDEN at priority {args.priority}. Release it with the release command", file=sys.stderr)
+    return 1
 
 
 def cmd_release(args) -> int:
@@ -1308,6 +1336,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("instance", type=int)
     st.add_argument("value")
     st.add_argument("--priority", type=int, default=8)
+    st.add_argument("--minutes", help="hold it for this long (1 to 480), then release it")
     st.add_argument("--prop", type=int, default=PROP_PRESENT_VALUE)
     st.add_argument("--type", choices=("real", "unsigned", "bool", "enum", "string", "null"))
     st.add_argument("--port", type=int, default=DEFAULT_BIP_PORT)

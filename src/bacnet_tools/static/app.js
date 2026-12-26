@@ -313,8 +313,8 @@ async function poll() {
 function updateSessionButtons(isActive) {
   const startBtn = $("open-session-dlg");
   const stopBtn = $("stop-session-btn");
-  startBtn.className = isActive ? "btn-subtle" : "btn-primary";
-  stopBtn.className = isActive ? "btn-danger" : "btn-subtle";
+  startBtn.className = isActive ? "" : "btn-primary";
+  stopBtn.className = isActive ? "btn-danger" : "";
   stopBtn.disabled = !isActive;
 }
 
@@ -326,6 +326,7 @@ async function refreshState() {
     updateSessionButtons(isActive);
     const isBip = proto === "bacnet-ip";
     $("proto-badge").textContent = proto === "idle" ? "Idle" : (isBip ? "BACnet/IP" : "BACnet MS/TP");
+    $("proto-badge").hidden = $("kpis").hidden = proto === "idle";
     $("quiet-wrap").style.display = isBip ? "none" : "flex";
     $("s-noise-box").style.display = isBip ? "none" : "flex";
     $("addr-lbl").textContent = isBip ? "IP" : "MAC";
@@ -534,9 +535,11 @@ function showAnalysis(r) {
       const bh = Math.max(2, (v / maxV) * 90);
       const xPos = (i / Math.max(1, tl.length)) * 700;
       const bw = Math.max(2, 700 / Math.max(1, tl.length) - 1);
-      return `<rect x="${xPos.toFixed(1)}" y="${(100 - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="var(--accent)" opacity="0.85"/>`;
+      return `<rect x="${xPos.toFixed(1)}" y="${(100 - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" fill="var(--live)"/>`;
     }).join("");
     $("an-chart").innerHTML = `<svg viewBox="0 0 700 105" preserveAspectRatio="none" style="width:100%;height:120px;display:block">${bars}</svg>`;
+    const every = tl.length > 1 ? tl[1].t_s - tl[0].t_s : s.duration_s, top = Math.max(...tl.map(x => Number(x[isBip ? "packets" : "utilization_pct"] || 0)));
+    $("an-chart").append(el("div", "muted", `${isBip ? "Packets" : "Bus use"} in each ${Math.round(every * 10) / 10} s from start to end. Highest: ${top}${isBip ? "" : "%"}`));
   }
   const fd = $("an-findings"); fd.replaceChildren();
   if (!(r.findings || []).length) fd.append(el("span", "pill ok", "No issues detected"));
@@ -860,7 +863,8 @@ $("insp-write-btn").onclick = async () => {
   if (!inspectedObj) return;
   if (isSafeMode()) { showToast("Blocked by Read-Only Safe Mode", "warn"); return; }
   const prio = +$("insp-prio").value;
-  const raw = $("insp-wval").value.trim(), num = Number(raw);
+  const raw = $("insp-wval").value.trim(), num = Number(raw), minutes = $("insp-hold").value;
+  if (minutes && !inspectedObj.priority_array) { showToast("This point has no priority array, so it cannot be released later", "warn"); return; }
   const ok = await confirmLifeSafety(prio, `Override ${inspectedObj.name || inspectedObj.type_name} to "${raw}" at Priority ${prio} (Life Safety)?`);
   if (!ok) return;
   const url = isMstpBrowser() ? "/api/mstp/write" : "/api/ip/write";
@@ -870,9 +874,11 @@ $("insp-write-btn").onclick = async () => {
     instance: inspectedObj.instance,
     value: (raw !== "" && !Number.isNaN(num)) ? num : raw,
     priority: prio,
+    minutes,
   });
   if (r.error || r.ok === false) showToast(r.error || `${r.pdu}: failed`, "err");
-  else showToast(`Wrote priority ${prio}`, "ok");
+  else showToast(`Wrote priority ${prio}${minutes ? `, released in ${overrideTime(minutes * 60)}` : ""}`, "ok");
+  refreshLedger();
   $("exp-output").textContent = JSON.stringify(r, null, 2);
   inspectSelectedObject(inspectedObj.obj_type, inspectedObj.instance);
 };
@@ -942,7 +948,7 @@ function sparkSvg(vals) {
   if (nums.length < 2) return "";
   const min = Math.min(...nums), max = Math.max(...nums), span = max - min || 1;
   const pts = nums.map((v, i) => `${(i / (nums.length - 1)) * 90},${22 - ((v - min) / span) * 18}`).join(" ");
-  return `<svg width="90" height="24" viewBox="0 0 90 24"><polyline fill="none" stroke="var(--accent)" stroke-width="1.8" points="${pts}"/></svg>`;
+  return `<svg width="90" height="24" viewBox="0 0 90 24"><polyline fill="none" stroke="var(--live)" stroke-width="1.8" points="${pts}"/></svg>`;
 }
 
 function renderWatchlist() {
@@ -1122,11 +1128,13 @@ if ($("safe-mode")) {
   });
 }
 
-let activeOverrides = [];
+let activeOverrides = [], ledgerTimer = 0;
+const overrideTime = s => s > 5400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s > 90 ? `${Math.ceil(s / 60)} min` : `${s} s`;
 function describeOverride(e) {
   const where = e.transport === "mstp" ? `MAC ${e.target}` : e.target + (e.dnet !== null ? ` net ${e.dnet}:${e.dadr}` : "");
   const what = e.priority === null ? "out of service" : `= ${e.new_value} @ P${e.priority}`;
   return `${where}  ${e.type_name},${e.instance}  ${what}` +
+    (e.left === null ? "" : e.release_error ? `  [not released yet: ${e.release_error}]` : `  [${overrideTime(e.left)} left]`) +
     (e.confirmed ? "" : "  [unconfirmed]") + (e.this_session ? "" : `  [earlier session, ${e.ts_iso}]`);
 }
 function listOverrides(entries) {
@@ -1135,14 +1143,20 @@ function listOverrides(entries) {
 }
 
 async function refreshLedger() {
+  clearTimeout(ledgerTimer);
   try {
     const r = await (await fetch("/api/ledger")).json();
     const badge = $("override-badge");
     const relBtn = $("ledger-release-all-btn");
     const count = r.active_count || 0;
+    const hadTimed = activeOverrides.some(e => e.left !== null), had = activeOverrides.length;
     activeOverrides = r.active || [];
+    const timed = activeOverrides.filter(e => e.left !== null);
+    if (timed.length) { clearTimeout(ledgerTimer); ledgerTimer = setTimeout(refreshLedger, 3000); }
+    if (hadTimed && count < had && inspectedObj) inspectSelectedObject(inspectedObj.obj_type, inspectedObj.instance); // show that it was released
     if (badge) {
-      badge.textContent = `Active Overrides: ${count}`;
+      badge.textContent = `Active Overrides: ${count}` + (timed.some(e => e.release_error) ? ", a release failed, still trying"
+        : timed.length ? `, next release in ${overrideTime(Math.min(...timed.map(e => e.left)))}` : "");
       badge.className = count > 0 || r.error ? "pill warn" : "pill ok";
       badge.title = r.error || listOverrides(activeOverrides);
     }

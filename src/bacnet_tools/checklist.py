@@ -85,11 +85,11 @@ def render_checklist_csv(report: dict) -> str:
 
 def render_checklist_html(report: dict) -> str:
     badge = "PASS" if report.get("ok") else "FAIL"
-    badge_bg = "#059669" if report.get("ok") else "#dc2626"
+    badge_bg = "#17653a" if report.get("ok") else "#b3141b"
     rows = []
     for idx, s in enumerate(report.get("steps", []), start=1):
         ok = bool(s.get("passed"))
-        color = "#059669" if ok else "#dc2626"
+        color = "#17653a" if ok else "#b3141b"
         status = "PASS" if ok else "FAIL"
         rows.append(
             f"<tr><td>{idx}</td><td>{html.escape(str(s.get('name', '')))}</td>"
@@ -100,9 +100,9 @@ def render_checklist_html(report: dict) -> str:
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         f"<title>{html.escape(str(report.get('name', 'Checklist')))}</title>"
-        "<style>body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#0f172a}"
-        "table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left}"
-        "th{background:#f1f5f9}.badge{display:inline-block;padding:4px 10px;border-radius:999px;color:#fff;font-weight:700}</style>"
+        "<style>body{font-family:Bahnschrift,'DIN Alternate',Roboto,'Segoe UI',system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1b1e1c}"
+        "table{width:100%;border-collapse:collapse;margin-top:1rem}th,td{border:1px solid #c6cac3;padding:8px 10px;text-align:left}"
+        "th{background:#eceeea}.badge{display:inline-block;padding:2px 10px;border-radius:2px;color:#fff;font-weight:700}</style>"
         "</head><body>"
         f"<h1>{html.escape(str(report.get('name', 'Commissioning Checklist')))} "
         f"<span class='badge' style='background:{badge_bg}'>{badge}</span></h1>"

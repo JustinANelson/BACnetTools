@@ -108,7 +108,7 @@ async function refresh() { await reload(); render(); refreshOverrides(); }
 function showTab(name) {
   for (const t of ["jobs", "startup", "checkout", "tests", "vav", "balance", "group", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
-    if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    if (b.dataset.tab === name) { b.setAttribute("aria-current", "page"); b.scrollIntoView({ block: "nearest", inline: "center" }); } else b.removeAttribute("aria-current");
   }
 }
 for (const b of $("tabs").children) b.onclick = () => showTab(b.dataset.tab);
@@ -191,6 +191,7 @@ function openPoint(p) {
     check: el("div", { role: "status" }),
     measured: el("input", { type: "number", step: "any", inputMode: "decimal" }),
     commands: el("div", { cls: "stack-gap" }),
+    hold: holdPicker("point", ""),
     release: button("Release", () => release(me), "big"),
     note: el("textarea", { rows: 2, maxLength: 1000 }),
   };
@@ -203,7 +204,7 @@ function openPoint(p) {
     p.retest ? el("p", { cls: "note warn" }, `Retest needed: ${p.retest}`) : null,
     el("div", { cls: "hero-val-box" }, el("div", { cls: "card-sub" }, "Live value"), ui.value, ui.state),
     canCommand
-      ? el("div", { cls: "stack-gap" }, el("div", { cls: "card-sub" }, "Command at priority 8"), ui.commands, ui.release)
+      ? el("div", { cls: "stack-gap" }, el("div", { cls: "card-sub" }, "Command at priority 8"), field("When to release", ui.hold.row), ui.commands, ui.release)
       : ["AI"].includes(p.obj_type)
         ? el("label", { cls: "stack" }, `Your reading${p.units ? ` (${p.units})` : ""}${p.tolerance !== null ? `, within ${p.tolerance}` : ""}`, ui.measured)
         : el("p", { cls: "muted" }, "Change the real input and check that the live value follows."),
@@ -230,10 +231,10 @@ function showObject(me, obj) {
   if (obj.status_flags?.fault) parts.push("in fault");
   if (obj.out_of_service) parts.push("out of service");
   if (obj.active_priority) parts.push(`controlled at priority ${obj.active_priority}`);
-  if (obj.ours) parts.push("overridden by you");
+  if (obj.ours) parts.push(`overridden by you${obj.left !== null ? `, released in ${timeLeft(obj.left, "")}` : ""}`);
   ui.state.textContent = parts.join(", ") || (job.command_types.includes(point.obj_type) ? "in automatic control" : "");
   ui.release.disabled = obj.priority_8 === null;
-  ui.release.classList.toggle("btn-danger", obj.ours);
+  ui.release.classList.toggle("btn-held", obj.ours);
 }
 
 function buildCommands(me, obj) {
@@ -309,8 +310,9 @@ async function withConfirm(path, body) {
 }
 
 async function command(me, value) {
+  const minutes = me.ui.hold.minutes();
   me.ui.state.textContent = "Sending...";
-  const r = await exclusive(me, () => withConfirm("point/command", { ...target(me), value }));
+  const r = await exclusive(me, () => withConfirm("point/command", { ...target(me), value, minutes }));
   if (cur !== me) return;
   if (r) {
     me.commanded = r.commanded;
@@ -350,9 +352,33 @@ async function saveResult(me, outcome) {
   else { closePoint(); renderPoints(); toast(`${me.point.controller}: nothing left to do`, "ok"); }
 }
 
+// --- How long a command lasts ---
+const HOLDS = [[2, "After 2 minutes"], [30, "After 30 minutes"], [60, "After 1 hour"], [120, "After 2 hours"], [480, "After 8 hours"]];
+const holdChoice = {}; // kept while the page is open, and always on screen next to the command
+function holdPicker(key, start) {
+  const saved = holdChoice[key] ??= { pick: String(start), other: "" };
+  const other = el("input", { type: "number", min: 1, max: 480, value: saved.other, placeholder: "Minutes", ariaLabel: "Minutes until release", oninput: () => { saved.other = other.value; } });
+  const pick = el("select", { ariaLabel: "When to release", onchange: () => { saved.pick = pick.value; other.hidden = pick.value !== "other"; if (!other.hidden) other.focus(); } },
+    start === "" ? el("option", { value: "" }, "When I release it") : null,
+    ...HOLDS.map(([v, words]) => el("option", { value: String(v) }, words)), el("option", { value: "other" }, "After (minutes)"));
+  pick.value = saved.pick;
+  other.hidden = saved.pick !== "other";
+  return {
+    row: el("div", { cls: "hold-pick" }, pick, other),
+    minutes: () => {
+      if (pick.value !== "other") return pick.value === "" ? null : Number(pick.value);
+      if (!(other.value >= 1 && other.value <= 480)) { other.focus(); throw new Error("Release after 1 to 480 minutes"); }
+      return Number(other.value);
+    },
+  };
+}
+const minuteWords = m => m >= 60 && m % 60 === 0 ? `${m / 60} hour${m === 60 ? "" : "s"}` : `${m} minute${m === 1 ? "" : "s"}`;
+const timeLeft = (s, end = " left") => `${s > 5400 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s > 90 ? `${Math.ceil(s / 60)} min` : `${s} s`}${end}`;
+
 // --- Overrides ---
-let overrides = [];
+let overrides = [], overrideTimer = 0;
 async function refreshOverrides() {
+  clearTimeout(overrideTimer);
   try {
     const r = await getJson("/api/ledger");
     overrides = r.active;
@@ -360,6 +386,13 @@ async function refreshOverrides() {
     // Commanding a point twice makes two ledger entries for one override
     const points = new Set(overrides.map(e => [e.transport, e.link, e.target, e.port, e.dnet, e.dadr, e.type_name, e.instance].join("|"))).size;
     $("override-text").textContent = `${points} point${points === 1 ? "" : "s"} still overridden by BACnetTools`;
+    const timed = overrides.filter(e => e.left !== null), late = timed.find(e => e.release_error);
+    if (timed.length) {
+      $("override-text").textContent += late ? `. ${late.target} ${late.type_name},${late.instance} could not be released yet, still trying: ${late.release_error}`
+        : `, next release in ${timeLeft(Math.min(...timed.map(e => e.left)), "")}`;
+      clearTimeout(overrideTimer);
+      overrideTimer = setTimeout(refreshOverrides, 3000);
+    }
   } catch { /* the next refresh tries again */ }
 }
 $("release-all").onclick = ev => busy(ev.target, async () => {

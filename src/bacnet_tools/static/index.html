@@ -18,14 +18,11 @@ try {
 <body>
 <header class="topbar">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true">BT</span>
-    <div>
-      <h1>BACnetTools Field Workbench</h1>
-      <div class="brand-sub">DDC Startup, Checkout &amp; Troubleshooting</div>
-    </div>
-    <span id="proto-badge" class="badge">Idle</span>
+    <span class="brand-mark">BACnetTools</span>
+    <h1>Field workbench</h1>
+    <span id="proto-badge" class="badge" hidden>Idle</span>
   </div>
-  <div class="kpis">
+  <div class="kpis" id="kpis" hidden>
     <div class="stat"><b id="s-frames">0</b><span>frames</span></div>
     <div class="stat"><b id="s-fps">0</b><span>frames/s</span></div>
     <div class="stat"><b id="s-util">0%</b><span id="s-util-lbl">bus util (10 s)</span></div>
@@ -43,15 +40,15 @@ try {
 </header>
 
 <div class="shell">
-  <nav class="sidebar" aria-label="Workbench views">
+  <nav class="tabs" aria-label="Workbench views">
     <button type="button" class="nav-btn" data-view="explorer" aria-current="page">Discover &amp; Points</button>
     <button type="button" class="nav-btn" data-view="monitor">Live Traffic &amp; Health</button>
     <button type="button" class="nav-btn" data-view="analyzer">Capture Analyzer</button>
     <button type="button" class="nav-btn" data-view="tools">Tools &amp; Diagnostics</button>
-    <a class="nav-btn" href="/job">Point Checkout</a>
-    <div class="sidebar-foot">
+    <a class="nav-btn group-start" href="/job">Point Checkout</a>
+    <div class="tabs-end">
       <button type="button" id="open-session-dlg" class="btn-primary">Start / Switch Session</button>
-      <button type="button" id="stop-session-btn" class="btn-subtle" disabled>Stop Session</button>
+      <button type="button" id="stop-session-btn" disabled>Stop Session</button>
     </div>
   </nav>
 
@@ -152,6 +149,13 @@ try {
               <option value="10">Priority 10 (Available)</option>
               <option value="16">Priority 16 (Default)</option>
             </select>
+            <select id="insp-hold" title="When to release the override">
+              <option value="">Until released</option>
+              <option value="2">Release after 2 minutes</option>
+              <option value="30">Release after 30 minutes</option>
+              <option value="120">Release after 2 hours</option>
+              <option value="480">Release after 8 hours</option>
+            </select>
             <button type="button" id="insp-write-btn" class="btn-primary" disabled>Override</button>
             <button type="button" id="insp-rel-btn" disabled>Release to Auto</button>
           </div>
@@ -201,14 +205,13 @@ try {
         </div>
         <label id="quiet-wrap"><input type="checkbox" id="hide-quiet" checked> Hide token / PFM</label>
         <input type="checkbox" id="only-bad" hidden>
-        <label><span id="addr-lbl">MAC</span> <input type="text" id="mac" placeholder="any" class="inp-sm"></label>
-        <input type="text" id="text" placeholder="Filter text (e.g. ReadProperty)" size="28">
+        <label><span id="addr-lbl">MAC</span> <input type="text" id="mac" placeholder="any" size="9"></label>
+        <input type="text" id="text" placeholder="Filter text" title="For example ReadProperty" size="16">
         <button type="button" id="pause">Pause</button>
         <button type="button" id="clear">Clear</button>
         <button type="button" id="health-btn" class="btn-primary">Check Health</button>
         <a class="btn" href="/api/export.pcap">Download .pcap</a>
         <a class="btn" href="/api/report.html" target="_blank" rel="noopener">HTML Report</a>
-        <span id="shown" class="muted"></span>
       </div>
       <div id="health-panel" class="health-banner" hidden>
         <div class="row-between">
@@ -222,7 +225,7 @@ try {
       </div>
       <div class="monitor-grid">
         <section class="card">
-          <div class="card-head"><h2>Traffic Stream</h2></div>
+          <div class="card-head row-between"><h2>Traffic Stream</h2><span id="shown" class="muted"></span></div>
           <div class="table-wrapper scroll" id="scroller" tabindex="0" role="region" aria-label="Live BACnet traffic table">
             <table id="frames">
               <thead><tr><th>#</th><th>Time (s)</th><th>Src</th><th>Dst</th><th>Type</th><th>Decoded</th></tr></thead>

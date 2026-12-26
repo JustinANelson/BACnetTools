@@ -20,9 +20,17 @@ analysis, client, and virtual-device tooling suite.
 - **Closeout (startup and Cx phase 3)**: issues raised and closed by results, before/after snapshots, trends, and a printable commissioning report with sign-off.
 - **Vendor handoff (roadmap phase 4)**: EDE import, points lists read from live controllers, startup checklists for every unit, and a model and firmware inventory.
 - **Air balancing (roadmap phase 5)**: design airflows, measured results with a flow factor suggestion, a balancing report, and timed group commands that are always released.
+- **Timed overrides**: any command can release itself after a chosen time, from the pages, the shell or the command line.
 - **Group control**: live table of dampers, airflow, heating valves and temperatures on every box, with several timed commands held together.
 - **Generic points**: vendor point names matched to an editable, Haystack-style list, from suggestions, by hand, or from an LLM reply the tech approves.
 - **Automatic VAV tests**: damper and reheat valve tests on many boxes, judged against adjustable limits and each box's own airflow setpoint, with issues, a report section and a CSV.
 
 ## Planned
 See [ROADMAP.md](ROADMAP.md) for the next phases and how they compare with OEM and commissioning tools.
+
+## Look of the pages
+
+- Colors are variables at the top of `static/styles.css`, each with a light and a dark value. The reports carry their own copy, because they are saved as single files.
+- Color says something about the equipment: green is good, red needs work, orange is overridden or needs care, blue is running or live data. Yellow marks what is selected. Primary buttons are ink, so they never look like a status.
+- Panes share edges and corners are nearly square. Live values sit on a meter-style display that looks the same in light and dark.
+- Fonts come from the computer (Bahnschrift on Windows), so nothing is downloaded on site.

@@ -41,11 +41,11 @@ def _svg_timeline(timeline: list[dict], is_bip: bool) -> str:
         y = pad_t + ph - bh
         bars.append(
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{max(1.0, bh):.1f}" '
-            f'rx="1.5" fill="var(--accent)" opacity="0.82"/>'
+            f'fill="var(--live)"/>'
         )
         if errs[i] > 0:
             err_marks.append(
-                f'<circle cx="{x + bar_w / 2:.1f}" cy="{pad_t + 6:.1f}" r="3.5" fill="var(--bad)"/>'
+                f'<circle cx="{x + bar_w / 2:.1f}" cy="{pad_t + 6:.1f}" r="4.5" fill="var(--bad)" stroke="var(--panel)" stroke-width="1.5"/>'
             )
 
     t_start = timeline[0].get("t_s", 0)
@@ -176,26 +176,25 @@ def render_html_report(result: dict) -> str:
 <meta name="color-scheme" content="light dark">
 <title>BACnetTools Report - {_esc(label)}</title>
 <style>
-:root{{color-scheme:light dark;--bg:light-dark(#f4f6f9,#0f131a);--panel:light-dark(#fff,#181e28);--ink:light-dark(#17202e,#e6eaf2);--mute:light-dark(#5f6b7d,#9aa5b5);--line:light-dark(#dce1ea,#2a3342);--accent:light-dark(#1565c0,#6aa9ff);--bad:light-dark(#c62828,#ff7b72);--badbg:light-dark(#fdecea,#3b1d20);--warn:light-dark(#8a5300,#f0b849);--warnbg:light-dark(#fff4de,#382c14);--ok:light-dark(#1b7a38,#56d364);--okbg:light-dark(#e9f7ee,#163321)}}
+:root{{color-scheme:light dark;--panel:light-dark(#fcfcfb,#2a2e2b);--ink:light-dark(#1b1e1c,#eceeea);--mute:light-dark(#565c57,#abb2ab);--line:light-dark(#c6cac3,#444a45);--live:light-dark(#23566e,#8cc7de);--livebg:light-dark(#d6e5eb,#203f4b);--bad:light-dark(#b3141b,#ff9a91);--badbg:light-dark(#fadad7,#522725);--warn:light-dark(#933800,#ffb780);--warnbg:light-dark(#ffdfc4,#4f3018);--ok:light-dark(#17653a,#86d8a0);--okbg:light-dark(#d6ebda,#22432e)}}
 *{{box-sizing:border-box}}
-body{{margin:0;padding:24px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,sans-serif}}
-.wrap{{max-width:1100px;margin:0 auto;display:grid;gap:18px}}
-header{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:center}}
-h1{{margin:0;font-size:20px}} .sub{{color:var(--mute);font-size:13px}}
-.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}}
-.kpi{{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}}
-.kpi .k{{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}}
-.kpi .v{{font-size:19px;font-variant-numeric:tabular-nums}}
-.card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow-x:auto}}
-.card h2{{margin:0 0 12px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}}
+body{{margin:0;padding:24px;background:var(--panel);color:var(--ink);font:14.5px/1.5 Bahnschrift,"DIN Alternate","Roboto","Segoe UI",system-ui,sans-serif}}
+.wrap{{max-width:1100px;margin:0 auto;display:grid;gap:28px}}
+header{{border-bottom:3px solid var(--ink);padding-bottom:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:end}}
+h1{{margin:0;font-size:28px;line-height:1.15}} .sub{{color:var(--mute);font-size:13px}}
+.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px}}
+.kpi .k{{display:block;color:var(--mute)}}
+.kpi .v{{font-size:26px;font-variant-numeric:tabular-nums}}
+.card{{overflow-x:auto}}
+.card h2{{margin:0 0 10px;font-size:18px}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}
 th,td{{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}}
-th{{font-size:11px;text-transform:uppercase;color:var(--mute)}}
-.pill{{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}}
+th{{font-weight:400;color:var(--mute)}}
+.pill{{display:inline-block;padding:1px 7px;border-radius:2px;font-weight:600}}
 .pill.critical{{background:var(--badbg);color:var(--bad)}}
 .pill.warn{{background:var(--warnbg);color:var(--warn)}}
-.pill.info{{background:light-dark(#e7f0fd,#1a2f4b);color:var(--accent)}}
-.ok-box{{padding:10px 14px;border-radius:8px;background:var(--okbg);color:var(--ok);margin:0;font-weight:600}}
+.pill.info{{background:var(--livebg);color:var(--live)}}
+.ok-box{{padding:10px 14px;background:var(--okbg);color:var(--ok);margin:0;font-weight:600}}
 .muted{{color:var(--mute);margin:0}}
 code{{font-family:ui-monospace,Consolas,monospace;font-size:12px}}
 </style>

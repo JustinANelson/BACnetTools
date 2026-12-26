@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Timed overrides**: choose 2 minutes, 30 minutes, 2 hours, 8 hours or your own time when you command a point, and it is released by itself. Works in Point Checkout, balancing, group control, the workbench, the shell (`set ao 1 100 for 30`) and the command line (`set ... --minutes 30`). The time left is shown wherever overrides are listed. A release that fails is tried again until it works.
+
+### Changed
+- **New look** for both apps and the printed reports: grey, ink and yellow with square shapes, connected panes instead of separate cards, and live values shown like a meter display. Orange always means a point is overridden.
+- Point Checkout tabs follow the order of the work and stay on one row, which scrolls sideways on a phone. The workbench menu is now a row of tabs too.
+
+### Fixed
+- A typing mistake in the shell no longer closes it.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

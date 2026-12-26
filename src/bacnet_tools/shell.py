@@ -10,9 +10,10 @@ import shlex
 from .bip.bvlc import DEFAULT_BIP_PORT
 from .bip.client import discover, inspect_object, read_property, walk_device, write_property
 from .device import OBJECT_TYPE_BY_NAME, PROP_PRESENT_VALUE
-from .ledger import OverrideLedger, release_command
+from .ledger import OverrideLedger, hold_minutes, release_command
 from .ledger_store import PersistentOverrideLedger
 from .profiles import list_profiles, load_profile
+from .release_timer import ReleaseTimer, seconds_left, until_iso
 
 
 def _obj_type(spec: str) -> int:
@@ -52,6 +53,7 @@ class BACnetShell(cmd.Cmd):
         self.dadr_str: str = ""
         self.read_only = read_only
         self.ledger = ledger if ledger is not None else OverrideLedger()
+        self.timer = ReleaseTimer(self.ledger, self._send_release)
         self._update_prompt()
 
     def _update_prompt(self) -> None:
@@ -104,12 +106,15 @@ class BACnetShell(cmd.Cmd):
         print(res.get("value") if res.get("ok") else f"error: {res.get('error')}")
 
     def do_set(self, arg: str) -> None:
-        """Override present-value: set <type> <instance> <value> [priority]"""
+        """Override present-value: set <type> <instance> <value> [priority] [for <minutes>]"""
         if self.read_only:
             print("error: shell is in read-only safe mode")
             return
         ip = self._require_target()
-        parts = shlex.split(arg)
+        parts, minutes = shlex.split(arg), None
+        if len(parts) >= 5 and parts[-2].lower() == "for":
+            minutes = hold_minutes(parts[-1])
+            parts = parts[:-2]
         ot_str, inst, val = parts[0], int(parts[1]), _value(parts[2])
         prio = int(parts[3]) if len(parts) >= 4 else 8
         ot = _obj_type(ot_str)
@@ -130,9 +135,12 @@ class BACnetShell(cmd.Cmd):
                 priority=prio,
                 new_value=val,
                 confirmed=bool(res.get("ok")),
+                until_iso=until_iso(minutes),
             )
+            if minutes is not None:
+                self.timer.start()
         if res.get("ok"):
-            print(f"ok (prio {prio})")
+            print(f"ok (prio {prio}{f', released in {minutes:g} min or when you quit' if minutes else ''})")
         else:
             print(f"error: {res.get('error')}")
 
@@ -169,6 +177,7 @@ class BACnetShell(cmd.Cmd):
         for e in active:
             notes = f"prio {e['priority']}" if e["priority"] else "out of service"
             notes += "" if e["confirmed"] else ", unconfirmed"
+            notes += f", {seconds_left(e['until_iso'])} s left" if e["until_iso"] and e["this_session"] else ""
             notes += "" if e["this_session"] else f", earlier session {e['ts_iso']}"
             print(f"  #{e['id']} {e['target']} {e['type_name']},{e['instance']} -> {e['new_value']} ({notes})")
 
@@ -185,27 +194,31 @@ class BACnetShell(cmd.Cmd):
             if e["transport"] != "ip":
                 print(f"  FAILED #{e['id']}: written over MS/TP; release it from the web UI")
                 continue
-            cmd_ = release_command(e)
             try:
-                res = write_property(
-                    e["target"],
-                    _obj_type(str(e["obj_type"])),
-                    int(e["instance"]),
-                    cmd_["value"],
-                    prop_id=int(e["prop_id"]),
-                    value_type=cmd_["value_type"],
-                    priority=cmd_["priority"],
-                    target_port=int(e["port"] or DEFAULT_BIP_PORT),
-                    dnet=e["dnet"],
-                    dadr=_dadr(e["dadr"]),
-                )
-            except OSError as exc:  # includes timeouts: keep releasing the rest
-                res = {"ok": False, "error": str(exc)}
-            if res.get("ok"):
-                self.ledger.mark_released(e["id"])
-                print(f"  released #{e['id']} {e['obj_type']},{e['instance']}")
-            else:
-                print(f"  FAILED #{e['id']}: {res.get('error')}")
+                self._send_release(e)
+            except (OSError, ValueError) as exc:  # includes timeouts: keep releasing the rest
+                print(f"  FAILED #{e['id']}: {exc}")
+                continue
+            self.ledger.mark_released(e["id"])
+            print(f"  released #{e['id']} {e['obj_type']},{e['instance']}")
+
+    @staticmethod
+    def _send_release(e: dict) -> None:
+        cmd_ = release_command(e)
+        res = write_property(
+            e["target"],
+            _obj_type(str(e["obj_type"])),
+            int(e["instance"]),
+            cmd_["value"],
+            prop_id=int(e["prop_id"]),
+            value_type=cmd_["value_type"],
+            priority=cmd_["priority"],
+            target_port=int(e["port"] or DEFAULT_BIP_PORT),
+            dnet=e["dnet"],
+            dadr=_dadr(e["dadr"]),
+        )
+        if not res.get("ok"):
+            raise ValueError(res.get("error"))
 
     def do_profile(self, arg: str) -> None:
         """List or load saved site profile: profile [name]"""
@@ -234,6 +247,16 @@ class BACnetShell(cmd.Cmd):
         head, sep, rest = line.strip().partition(" ")
         return f"release_all{sep}{rest}" if head == "release-all" else line
 
+    def onecmd(self, line: str) -> bool:
+        """A typing mistake must not end the shell, which would release the timed overrides."""
+        try:
+            return super().onecmd(line)
+        except IndexError:
+            print("error: something is missing; type 'help' and the command name")
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}")
+        return False
+
     def default(self, line: str) -> None:
         if line.strip() == "exit":
             raise SystemExit(0)
@@ -242,8 +265,11 @@ class BACnetShell(cmd.Cmd):
 
 
 def run_shell(*, read_only: bool = False) -> int:
+    shell = BACnetShell(read_only=read_only, ledger=PersistentOverrideLedger())
     try:
-        BACnetShell(read_only=read_only, ledger=PersistentOverrideLedger()).cmdloop()
+        shell.cmdloop()
     except (KeyboardInterrupt, SystemExit):
         pass
+    finally:
+        shell.timer.close()  # releases timed overrides, which nothing else would do later
     return 0

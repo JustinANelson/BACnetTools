@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 
 from .device import OBJECT_TYPE_BY_NAME, OBJECT_TYPE_NAMES
@@ -9,6 +10,22 @@ from .device import OBJECT_TYPE_BY_NAME, OBJECT_TYPE_NAMES
 PRESENT_VALUE = 85
 OUT_OF_SERVICE = 81
 LOWEST_PRIORITY = 16  # BACnet applies a commandable write without a priority here
+
+
+MAX_HOLD_MINUTES = 480
+
+
+def hold_minutes(raw: object) -> float | None:
+    """How long an override may last. Blank means until somebody releases it."""
+    if raw in (None, ""):
+        return None
+    try:
+        minutes = float(str(raw))
+    except ValueError:
+        minutes = math.nan
+    if not 1 <= minutes <= MAX_HOLD_MINUTES:
+        raise ValueError(f"release after 1 to {MAX_HOLD_MINUTES} minutes")
+    return minutes
 
 
 def _csv_cell(val: object) -> str:
@@ -96,6 +113,8 @@ class OverrideEntry:
     dismissed: bool = False
     confirmed: bool = True  # False: never acknowledged, so it may or may not be in effect
     link: str = ""  # MS/TP trunk the target MAC belongs to
+    until_iso: str = ""  # when it is released by itself; blank if somebody has to do it
+    device: int | None = None  # device instance at the target, if known, to check before a timed release
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -119,6 +138,20 @@ def slot_key(*, transport: str, target: str, obj_type: str | int, instance: int,
         0, "", transport, target, port, dnet, dadr, obj_type, instance, prop_id,
         effective_priority(prop_id, priority), None, None, link=link,
     ).slot
+
+
+def timed_slots(active: list[dict]) -> list[dict]:
+    """The priority slots this session has to release by itself: the `entry` in effect and every `ids` it replaces.
+
+    A point can be commanded several times. Only the last command counts, so one without a time limit ends the timer.
+    """
+    slots: dict[tuple, list[dict]] = {}
+    for e in active:
+        key = slot_key(**{f: e[f] for f in (
+            "transport", "target", "port", "dnet", "dadr", "link", "obj_type", "instance", "prop_id", "priority")})
+        slots.setdefault(key, []).append(e)
+    lasts = [(max(entries, key=lambda e: e["id"]), entries) for entries in slots.values()]
+    return [{"entry": last, "ids": [e["id"] for e in entries]} for last, entries in lasts if last["this_session"] and last["until_iso"]]
 
 
 class OverrideLedger:
@@ -152,6 +185,8 @@ class OverrideLedger:
         new_value: object = None,
         confirmed: bool = True,
         link: str = "",
+        until_iso: str = "",
+        device: int | None = None,
     ) -> dict:
         """Record a write. An omitted priority is stored as the slot BACnet really uses (16)."""
         entry = OverrideEntry(
@@ -170,6 +205,8 @@ class OverrideLedger:
             new_value=new_value,
             confirmed=bool(confirmed),
             link=str(link or ""),
+            until_iso=str(until_iso or ""),
+            device=int(device) if device is not None else None,
         )
         self._next_id += 1
         self._entries.append(entry)
@@ -247,6 +284,7 @@ class OverrideLedger:
             "dismissed",
             "confirmed",
             "link",
+            "until_iso",
         )
         lines = [",".join(cols)]
         for e in self._entries:

@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 from bacnet_tools import bacnet, cli
 from bacnet_tools.bip.client import inspect_object, write_property
@@ -144,6 +145,10 @@ class ObjectBrowserUdpAndWebTests(unittest.TestCase):
                     rc = cli.main([str(a) for a in argv])
                 return rc, out.getvalue()
 
+            with mock.patch("time.sleep") as slept:
+                code, out = run_cli("set", "127.0.0.1", "av", "1", "76.5", "--port", port, "--minutes", "2")[:2]
+            self.assertEqual((code, slept.call_args_list[-1].args), (0, (120,)))
+            self.assertIn("Released priority 8", out)
             self.assertEqual(run_cli("set", "127.0.0.1", "av", "1", "76.5", "--port", port)[0], 0)
             rc, val_out = run_cli("get", "127.0.0.1", "av", "1", "--port", port)
             self.assertEqual((rc, val_out.strip()), (0, "76.5"))

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+from .ledger import hold_minutes
 from .pointlist import _clean, _csv, _header_key, _key, _number, parse_table
 
 TARGETS = {"max": "Cooling maximum", "min": "Minimum", "heat": "Heating maximum"}
@@ -142,11 +143,11 @@ def balance_csv(rows: list[dict]) -> str:
 def clean_hold(raw: dict) -> dict:
     """A group command: one value for the same point on many controllers, for a limited time."""
     point = _clean(raw.get("point"))
-    value, minutes = _number(raw.get("value")), _number(raw.get("minutes"))
+    value, minutes = _number(raw.get("value")), hold_minutes(raw.get("minutes"))
     if not point:
         raise ValueError("choose a point")
     if value is None or not math.isfinite(value):
         raise ValueError("enter a value to send")
-    if minutes is None or not 1 <= minutes <= 480:
-        raise ValueError("release after 1 to 480 minutes")
+    if minutes is None:
+        raise ValueError("choose when to release")
     return {"point": point, "value": value, "minutes": minutes}

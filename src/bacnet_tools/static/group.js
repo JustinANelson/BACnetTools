@@ -78,15 +78,17 @@ function renderChosen() {
 }
 const heldHere = () => job && hold.job === job.job ? hold.items : [];
 
+const groupHold = holdPicker("group", 60);
+$("group-hold").replaceChildren(groupHold.row);
 $("group-form").onsubmit = ev => {
   ev.preventDefault();
   busy($("group-go"), async () => {
     const controllers = chosenBoxes().filter(b => groupPoint(b.name)).map(b => b.name);
-    const point = $("group-point").value, value = $("group-value").value, minutes = $("group-minutes").value;
+    const point = $("group-point").value, value = $("group-value").value, minutes = groupHold.minutes();
     const label = $("group-point").selectedOptions[0].textContent;
     if (value === "") { $("group-value").focus(); throw new Error("Enter a value to send"); }
     if (!controllers.length) throw new Error("Select at least one box with this point");
-    if (!confirm(`Command ${label} to ${value} on ${controllers.length} box(es) for ${minutes} minutes?\n\nMake sure the fan and pump can take it. Closing every damper can damage ductwork, and closing every valve can leave a pump with no flow.`)) return;
+    if (!confirm(`Command ${label} to ${value} on ${controllers.length} box(es) for ${minuteWords(minutes)}?\n\nMake sure the fan and pump can take it. Closing every damper can damage ductwork, and closing every valve can leave a pump with no flow.`)) return;
     showHold(await jobPost("group/start", { point, value, minutes, controllers }));
   }).then(() => { if (job) renderChosen(); });
 };
@@ -267,7 +269,6 @@ function editGeneric() {
 }
 
 // --- What is held ---
-const timeLeft = s => s > 90 ? `${Math.ceil(s / 60)} min left` : `${s} s left`;
 async function pollHold() {
   clearTimeout(holdTimer);
   try { showHold(await getJson("/api/job/group/status")); }

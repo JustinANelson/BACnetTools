@@ -74,7 +74,7 @@ from .functest_runner import TestRunner
 from .group_runner import GroupHold
 from .issues import STATUSES, issues_csv
 from .job_store import Job, JobError, create_job, list_jobs
-from .ledger import slot_key
+from .ledger import hold_minutes, slot_key
 from .pointlist import (
     COLUMNS,
     COMMAND_TYPES,
@@ -98,6 +98,7 @@ from .pointlist import (
     validate_edit,
 )
 from .recorder import SnapshotTaker, TrendRecorder
+from .release_timer import seconds_left
 from .snapshot import compare_job_snapshots
 from .startup import OUTCOMES as MARKS
 from .startup import (
@@ -730,7 +731,9 @@ class JobApi:
         if obj["present_value"] is None:
             raise ValueError(f"no value from {format_address(point)} on {point['controller']}")
         slots = obj["priority_array"]
-        obj["ours"] = self._our_override(point, where) is not None
+        mine = self._our_override(point, where)
+        obj["ours"] = mine is not None
+        obj["left"] = seconds_left(mine["until_iso"]) if mine and mine["this_session"] and mine["until_iso"] else None
         obj["priority_8"] = slots[PRIORITY - 1] if slots else None
         return obj
 
@@ -750,7 +753,8 @@ class JobApi:
     def _our_override(self, point: dict, where: dict) -> dict | None:
         key = slot_key(**self._slot(point, where))
         fields = ("transport", "target", "port", "dnet", "dadr", "link", "obj_type", "instance", "prop_id", "priority")
-        return next((e for e in self.mgr.ledger.active() if slot_key(**{f: e[f] for f in fields}) == key), None)
+        # The last one is the command in effect
+        return next((e for e in reversed(self.mgr.ledger.active()) if slot_key(**{f: e[f] for f in fields}) == key), None)
 
     def has_override(self, point: dict, where: dict) -> bool:
         return self._our_override(point, where) is not None
@@ -766,10 +770,12 @@ class JobApi:
         if self.mgr.read_only:  # say so before looking anything up
             raise PermissionError("server is in Read-Only Safe Mode")
         point, where = self._target(body)
-        return self.command_point(point, where, body["value"], confirm=bool(body.get("confirm")))
+        return self.command_point(point, where, body["value"], confirm=bool(body.get("confirm")), minutes=hold_minutes(body.get("minutes")))
 
-    def command_point(self, point: dict, where: dict, value: object, *, confirm: bool = False) -> dict:
-        """Every Point Checkout command goes through here, so tests get the same guards as the buttons."""
+    def command_point(self, point: dict, where: dict, value: object, *, confirm: bool = False, minutes: float | None = None) -> dict:
+        """Every Point Checkout command goes through here, so tests get the same guards as the buttons.
+
+        With `minutes`, it is released by itself when the time is up."""
         if self.mgr.read_only:
             raise PermissionError("server is in Read-Only Safe Mode")
         if point["obj_type"] not in COMMAND_TYPES:
@@ -802,7 +808,7 @@ class JobApi:
                 where["ip"], slot["obj_type"], slot["instance"], value,
                 value_type=vtype, priority=PRIORITY, **self._link(where),
             ),
-            value=value, value_type=vtype, old_value=before["present_value"], **slot,
+            value=value, value_type=vtype, old_value=before["present_value"], minutes=minutes, device=where["device_instance"], **slot,
         )
         if not res.get("ok"):
             raise ValueError(f"{point['controller']} refused the command: {res.get('error')}")
@@ -988,7 +994,7 @@ class JobApi:
             if role == "flow" and (obj.get("status_flags") or {}).get("fault"):
                 problems.append(f"{point['name']} is in fault")
             out[role] = {"point": point["id"], "address": format_address(point), "name": point["name"], "value": value,
-                         "units": point.get("units") or "", "ours": obj["ours"], "command": point["obj_type"] in COMMAND_TYPES, "overridden": obj["priority_8"] is not None}
+                         "units": point.get("units") or "", "ours": obj["ours"], "command": point["obj_type"] in COMMAND_TYPES, "overridden": obj["priority_8"] is not None, "left": obj["left"]}
         return {"points": out, "problems": problems}
 
     def _balance_record(self, body: dict) -> dict:

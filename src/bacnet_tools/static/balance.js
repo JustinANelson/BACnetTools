@@ -42,11 +42,11 @@ function renderBox() {
   }
   // Keep what is being typed when the job refreshes
   const keep = boxView?.name === box ? { inputs: boxView.inputs, data: boxView.data } : { inputs: {}, data: null };
-  const me = boxView = { name: box, live: el("div", { cls: "live-grid" }), notes: el("div"), drive: {}, ...keep };
+  const me = boxView = { name: box, live: el("div", { cls: "live-grid" }), notes: el("div"), hold: holdPicker("balance", ""), drive: {}, ...keep };
   const rows = flowsOf(box);
   card.replaceChildren(
     el("div", { cls: "row-between" }, el("h2", { cls: "point-name" }, box), button("Edit design", () => editDesign(box))),
-    me.live, me.notes,
+    me.live, me.notes, me.holdRow = field("When to release the airflow setpoint", me.hold.row),
     ...rows.map(f => flowCard(me, f)),
     el("div", { cls: "row-gap" }, me.release = button("Release to automatic", ev => busy(ev.target, async () => {
       const p = me.data.points.flow_sp;
@@ -63,7 +63,7 @@ function flowCard(me, f) {
   const input = me.inputs[f.target] ??= { measured: el("input", { type: "number", min: 0, step: "any", inputMode: "decimal" }), note: text("", { maxLength: 1000 }) };
   const drive = me.drive[f.target] = button(`Drive to ${f.design}`, ev => busy(ev.target, async () => {
     const p = me.data.points.flow_sp;
-    const r = await withConfirm("point/command", { point: p.point, address: p.address, value: f.design });
+    const r = await withConfirm("point/command", { point: p.point, address: p.address, value: f.design, minutes: me.hold.minutes() });
     if (r?.warning) toast(r.warning, "warn");
     await refreshOverrides();
     await readBox(me);
@@ -110,7 +110,7 @@ function showBox(me) {
   const boxTags = job.boxes.rows.find(b => b.name === me.name)?.points ?? {};
   me.live.replaceChildren(...Object.entries(job.balance_words.roles).filter(([role]) => role === "flow" || boxTags[role]).map(([role, title]) =>
     el("div", { cls: "hero-val-box" }, el("div", { cls: "card-sub" }, title), el("div", { cls: "live-num" }, p[role] ? `${p[role].value ?? "No reading"} ${p[role].units}` : "..."),
-      role === "flow_sp" && p[role]?.ours ? el("div", { cls: "muted" }, "overridden by you") : null)));
+      role === "flow_sp" && p[role]?.ours ? el("div", { cls: "muted" }, `overridden by you${p[role].left !== null ? `, released in ${timeLeft(p[role].left, "")}` : ""}`) : null)));
   const problems = [me.problem, ...(me.data?.problems ?? [])].filter(Boolean);
   me.notes.className = problems.length ? "note warn" : "";
   me.notes.textContent = problems.join("; ");
@@ -118,7 +118,7 @@ function showBox(me) {
     b.disabled = !p.flow_sp?.command;
     b.hidden = !boxTags.flow_sp;
   }
-  me.release.hidden = !boxTags.flow_sp;
+  me.release.hidden = me.holdRow.hidden = !boxTags.flow_sp;
   me.release.disabled = !p.flow_sp?.overridden;
   me.release.classList.toggle("btn-danger", Boolean(p.flow_sp?.ours));
 }
