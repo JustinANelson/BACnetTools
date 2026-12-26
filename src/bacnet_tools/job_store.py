@@ -2,6 +2,7 @@
 
 Results are only ever added. Removed points stay in the file with their results.
 A failed result raises its issue in the same transaction, so the two cannot disagree.
+A job shared with other techs is still one file per computer; `job_sync.py` exchanges the changes.
 """
 
 from __future__ import annotations
@@ -11,18 +12,22 @@ import datetime
 import json
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Callable
 
 from .balance import TARGETS, clean_setup, make_result
 from .issues import change_issue, follow_outcome
-from .pointlist import format_address
-from .profiles import _slug, data_root
+from .pointlist import format_address, retest_reasons
+from .profiles import _slug, data_root, install_id
 from .startup import clean_checklist, mark_key
+from .teamsync import COPIES, new_row_id
 from .vavtest import PARTS
 
 SUFFIX = ".bacjob"
 FORMAT_VERSION = 1
+SHARED_VERSION = 2  # 0.7 and older must not write to a shared job, because their row numbers would clash
+_ID_EPOCH_MS = 1_767_225_600_000  # 2026-01-01. Counting from here keeps row numbers exact in the browser
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE points (id TEXT PRIMARY KEY, pos INTEGER NOT NULL, data TEXT NOT NULL);
@@ -44,6 +49,7 @@ _ADDED_TABLES = (
     "CREATE TABLE IF NOT EXISTS marks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS flows (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS vavtests (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS sync (key TEXT PRIMARY KEY, hash TEXT NOT NULL, versions TEXT NOT NULL, choose INTEGER NOT NULL)",
 )
 
 
@@ -105,8 +111,8 @@ class Job:
             db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
             try:
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version != FORMAT_VERSION:
-                    newer = "was made by a newer version of BACnetTools" if version > FORMAT_VERSION else "is not a job file"
+                if version not in (FORMAT_VERSION, SHARED_VERSION):
+                    newer = "was made by a newer version of BACnetTools" if version > SHARED_VERSION else "is not a job file"
                     raise JobError(f"{self.path.name} {newer}")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 if write:
@@ -115,6 +121,7 @@ class Job:
                         db.execute(statement)
                     if not had_issues:
                         self._raise_earlier_failures(db)
+                    self._check_copy(db)
                 yield db
                 if write:
                     db.execute("COMMIT")
@@ -131,9 +138,70 @@ class Job:
     def _set(db, **values) -> None:
         db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", [(k, json.dumps(v)) for k, v in values.items()])
 
+    # Sharing
+
     @staticmethod
-    def _points(db) -> list[dict]:
+    def _share(db) -> dict | None:
+        """This copy's own settings, if the job is shared with other techs."""
+        row = db.execute("SELECT value FROM meta WHERE key = 'share'").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _is_here(self, share: dict) -> bool:
+        return (share["install"], share["stem"]) == (install_id(), self.path.stem)
+
+    def _check_copy(self, db) -> None:
+        """A job file copied by hand becomes a copy of its own, so two computers never give out the same numbers."""
+        share = self._share(db)
+        if share and not self._is_here(share):
+            self._renumber(db, share)
+
+    def _renumber(self, db, share: dict, taken: set[int] = frozenset()) -> dict:
+        copy = share["copy"]
+        while copy == share["copy"] or copy in taken:
+            copy = secrets.randbelow(COPIES)
+        share = {**share, "copy": copy, "install": install_id(), "stem": self.path.stem, "clock": 0,
+                 "who": share["who"] if self._is_here(share) else ""}
+        self._set(db, share=share)
+        return share
+
+    @classmethod
+    def _insert(cls, db, table: str, data: dict, **refs) -> int:
+        """Add a row. In a shared job its number is one that no other copy gives out."""
+        share, values = cls._share(db), {**refs, "data": json.dumps(data)}
+        if share:
+            highest = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+            values["id"] = new_row_id(time.time_ns() // 1_000_000 - _ID_EPOCH_MS, highest, share["copy"])
+        marks = ", ".join("?" * len(values))
+        return int(db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({marks})", tuple(values.values())).lastrowid)
+
+    @classmethod
+    def _points(cls, db) -> list[dict]:
+        points = cls._stored_points(db)
+        return cls._judge_retests(points, cls._results(db)) if cls._share(db) else points
+
+    @staticmethod
+    def _stored_points(db) -> list[dict]:
         return [json.loads(r[0]) for r in db.execute("SELECT data FROM points ORDER BY pos")]
+
+    @staticmethod
+    def _judge_retests(points: list[dict], results: list[dict]) -> list[dict]:
+        """In a shared job, one tech can test a point while another changes the list.
+
+        So a retest is worked out from the list each result was recorded against, not from the order things arrive.
+        """
+        last = {r["point_id"]: r for r in results}
+        newest: dict[str, int] = {}
+        for r in results:
+            newest[r["point_id"]] = max(newest.get(r["point_id"], -1), r.get("list_rev", -1))
+        out = []
+        for p in points:
+            r = last.get(p["id"])
+            if p.get("retest") and newest.get(p["id"], -1) >= p.get("retest_rev", 0):
+                p = {**p, "retest": ""}
+            if not p.get("retest") and r and "list_rev" in r:
+                p = {**p, "retest": "; ".join(retest_reasons(r, p))}
+            out.append(p)
+        return out
 
     @staticmethod
     def _results(db) -> list[dict]:
@@ -186,19 +254,27 @@ class Job:
         """Apply a revision, unless the list has changed since `base_revision` was previewed."""
         with self._open(write=True) as db:
             meta = self._meta(db)
+            share = meta.get("share")
+            if share and meta["lead"]["copy"] != share["copy"]:
+                raise JobError(f"{meta['lead']['who'] or 'another tech'} keeps the points list for this job. "
+                               "Ask them to change it, or take it over under Team")
             if base_revision is not None and base_revision != meta["revision"]:
                 raise JobError("the points list changed after this preview, so preview it again")
             tested = {r[0] for r in db.execute("SELECT DISTINCT point_id FROM results")}
-            plan = make_plan(self._points(db), tested)
+            current = self._points(db)
+            plan = make_plan(current, tested)
             if columns:
                 self._set(db, columns=columns)
             if not plan["changes"]:
                 return {**plan, "revision": meta["revision"]}
-            next_id = meta["next_id"]
+            next_id, retest_before = meta["next_id"], {p["id"]: p.get("retest") for p in current}
+            prefix = f"{meta['uid']}-{share['copy']:x}" if share else meta["uid"]
             for p in plan["points"]:
                 if p["id"] is None:
-                    p["id"] = f"{meta['uid']}-{next_id}"
+                    p["id"] = f"{prefix}-{next_id}"
                     next_id += 1
+                if p.get("retest") and p["retest"] != retest_before.get(p["id"]):
+                    p["retest_rev"] = meta["revision"] + 1
             db.execute("DELETE FROM points")
             db.executemany("INSERT INTO points VALUES (?, ?, ?)",
                            [(p["id"], i, json.dumps(p)) for i, p in enumerate(plan["points"])])
@@ -238,12 +314,13 @@ class Job:
             saved = {
                 **result, "ts": _now(), "controller": point["controller"], "name": point["name"],
                 "address": format_address(point), "units": point.get("units"), "min": point.get("min"), "max": point.get("max"),
+                **{f: point.get(f) for f in ("obj_type", "instance", "device_instance")}, "list_rev": self._meta(db)["revision"],
             }
-            cur = db.execute("INSERT INTO results (point_id, data) VALUES (?, ?)", (point_id, json.dumps(saved)))
-            if point.get("retest"):
+            row_id = self._insert(db, "results", saved, point_id=point_id)
+            if point.get("retest") and not self._share(db):
                 db.execute("UPDATE points SET data = ? WHERE id = ?", (json.dumps({**point, "retest": ""}), point_id))
             self._follow_result(db, {**saved, "point_id": point_id})
-            return {**saved, "id": cur.lastrowid, "point_id": point_id}
+            return {**saved, "id": row_id, "point_id": point_id}
 
     def save_test(self, test: dict, test_id: int | None = None) -> int:
         """Add a test, or change one. Names are unique, because results are reported by test name."""
@@ -253,11 +330,7 @@ class Job:
                 raise JobError("that test is no longer in the job")
             if any(t["name"].casefold() == test["name"].casefold() and t["id"] != test_id for t in current):
                 raise JobError(f"there is already a test named {test['name']}")
-            data = json.dumps({**test, "active": True})
-            if test_id is None:
-                return int(db.execute("INSERT INTO tests (data) VALUES (?)", (data,)).lastrowid)
-            db.execute("UPDATE tests SET data = ? WHERE id = ?", (data, test_id))
-            return test_id
+            return self._put(db, "tests", {**test, "active": True}, test_id)
 
     def remove_test(self, test_id: int) -> None:
         """Take a test off the job. Its runs stay in the file."""
@@ -269,7 +342,7 @@ class Job:
 
     def add_run(self, run: dict) -> int:
         with self._open(write=True) as db:
-            run_id = int(db.execute("INSERT INTO runs (test_id, data) VALUES (?, ?)", (run["test_id"], json.dumps(run))).lastrowid)
+            run_id = self._insert(db, "runs", run, test_id=run["test_id"])
             self._follow_run(db, run)
             return run_id
 
@@ -284,15 +357,41 @@ class Job:
         for r in {(r["test_id"], r["controller"]): r for r in cls._rows(db, "runs") if r["test_id"] in tests}.values():
             cls._follow_run(db, r)
 
+    # What each kind of result says to its issue
+
+    @staticmethod
+    def _result_outcome(r: dict) -> dict:
+        return {"key": f"point:{r['point_id']}", "controller": r["controller"], "what": r["name"], "outcome": r["outcome"],
+                "note": r.get("note") or "", "initials": r["initials"], "ts": r["ts"]}
+
+    @staticmethod
+    def _run_outcome(r: dict) -> dict:
+        return {"key": f"test:{r['test_id']}:{r['controller']}", "controller": r["controller"], "what": r["name"],
+                "outcome": r["outcome"], "note": r["detail"], "initials": r["initials"], "ts": r["ts"]}
+
+    @staticmethod
+    def _mark_outcome(m: dict, what: str) -> dict:
+        return {"key": f"startup:{mark_key(m['checklist'], m['item'], m['equipment'])}", "controller": m["equipment"], "what": what,
+                "outcome": m["outcome"], "note": m["note"], "initials": m["initials"], "ts": m["ts"]}
+
+    @staticmethod
+    def _flow_outcome(r: dict) -> dict:
+        return {"key": f"balance:{r['target']}:{r['controller']}", "controller": r["controller"],
+                "what": f"{TARGETS[r['target']]} airflow", "outcome": r["outcome"],
+                "note": "; ".join(x for x in (r["detail"], r["note"]) if x), "initials": r["initials"], "ts": r["ts"]}
+
+    @staticmethod
+    def _vav_outcome(r: dict) -> dict:
+        return {"key": f"vav:{r['part']}:{r['controller']}", "controller": r["controller"], "what": PARTS[r["part"]],
+                "outcome": r["outcome"], "note": r["detail"], "initials": r["initials"], "ts": r["ts"]}
+
     @classmethod
     def _follow_result(cls, db, r: dict) -> None:
-        cls._follow(db, key=f"point:{r['point_id']}", controller=r["controller"], what=r["name"], outcome=r["outcome"],
-                    note=r.get("note") or "", initials=r["initials"], ts=r["ts"])
+        cls._follow(db, **cls._result_outcome(r))
 
     @classmethod
     def _follow_run(cls, db, r: dict) -> None:
-        cls._follow(db, key=f"test:{r['test_id']}:{r['controller']}", controller=r["controller"], what=r["name"],
-                    outcome=r["outcome"], note=r["detail"], initials=r["initials"], ts=r["ts"])
+        cls._follow(db, **cls._run_outcome(r))
 
     @classmethod
     def _follow(cls, db, *, key: str, **result) -> None:
@@ -301,12 +400,17 @@ class Job:
         if changed is not None:
             cls._put(db, "issues", changed, issue["id"] if issue else None)
 
-    @staticmethod
-    def _put(db, table: str, data: dict, row_id: int | None = None) -> int:
-        text = json.dumps({k: v for k, v in data.items() if k != "id"})
+    @classmethod
+    def _put(cls, db, table: str, data: dict, row_id: int | None = None) -> int:
+        data = {k: v for k, v in data.items() if k != "id"}
         if row_id is None:
-            return int(db.execute(f"INSERT INTO {table} (data) VALUES (?)", (text,)).lastrowid)
-        db.execute(f"UPDATE {table} SET data = ? WHERE id = ?", (text, row_id))
+            share = cls._share(db)
+            if share and table == "issues":  # row numbers in a shared job are too long to say aloud
+                share["issues"] += 1
+                cls._set(db, share=share)
+                data["no"] = f"{share['who'] or 'X'}-{share['issues']}"
+            return cls._insert(db, table, data)
+        db.execute(f"UPDATE {table} SET data = ? WHERE id = ?", (json.dumps(data), row_id))
         return row_id
 
     @classmethod
@@ -349,8 +453,7 @@ class Job:
             mark = {"checklist": checklist_id, "item": item_id, "outcome": outcome, "note": note, "initials": initials, "ts": _now()}
             for unit in units:
                 self._put(db, "marks", {**mark, "equipment": unit})
-                self._follow(db, key=f"startup:{mark_key(checklist_id, item_id, unit)}", controller=unit, what=item["text"],
-                             outcome=outcome, note=note, initials=initials, ts=mark["ts"])
+                self._follow(db, **self._mark_outcome({**mark, "equipment": unit}, item["text"]))
 
     def save_equipment(self, units: list[dict], *, keep_blank: bool) -> None:
         """Add units, or change their type and location. `keep_blank` leaves a field alone when nothing was given for it."""
@@ -411,9 +514,7 @@ class Job:
             result = make_result(clean_setup(meta.get("balance_setup", {})), design, raw)
             saved = {**result, "controller": controller, "initials": initials, "ts": _now()}
             row_id = self._put(db, "flows", saved)
-            self._follow(db, key=f"balance:{result['target']}:{controller}", controller=controller,
-                         what=f"{TARGETS[result['target']]} airflow", outcome=result["outcome"],
-                         note="; ".join(x for x in (result["detail"], result["note"]) if x), initials=initials, ts=saved["ts"])
+            self._follow(db, **self._flow_outcome(saved))
             return {**saved, "id": row_id}
 
     # VAV tests
@@ -427,8 +528,7 @@ class Job:
         with self._open(write=True) as db:
             for r in results:
                 self._put(db, "vavtests", r)
-                self._follow(db, key=f"vav:{r['part']}:{r['controller']}", controller=r["controller"], what=PARTS[r["part"]],
-                             outcome=r["outcome"], note=r["detail"], initials=r["initials"], ts=r["ts"])
+                self._follow(db, **self._vav_outcome(r))
 
     # Snapshots and trends
 

@@ -1,7 +1,7 @@
 "use strict";
 // Point checkout page. All rules live on the server (pointlist.py, job_api.py).
 // closeout.js adds issues, snapshots, trends and the report. startup.js adds startup checklists and found controllers.
-// balance.js adds air balancing, group.js adds group control, and vav.js adds VAV tests.
+// balance.js adds air balancing, group.js adds group control, vav.js adds VAV tests, and team.js adds sharing.
 
 const $ = id => document.getElementById(id);
 const STATUS = { untested: "To do", pass: "Pass", fail: "Fail", na: "N/A", retest: "Retest", stopped: "Stopped", error: "Not finished" };
@@ -68,7 +68,7 @@ let ctrl = null;
 async function showJobs() {
   closePoint();
   job = null;
-  $("tabs").hidden = $("change-job").hidden = true;
+  $("tabs").hidden = $("change-job").hidden = $("sync-now").hidden = true;
   $("job-title").textContent = "Point Checkout";
   $("job-sub").textContent = "Choose or start a job";
   showTab("jobs");
@@ -106,7 +106,7 @@ async function reload(slug = job.job) {
 async function refresh() { await reload(); render(); refreshOverrides(); }
 
 function showTab(name) {
-  for (const t of ["jobs", "startup", "checkout", "tests", "vav", "balance", "group", "issues", "snapshots", "trends", "report", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
+  for (const t of ["jobs", "startup", "checkout", "tests", "vav", "balance", "group", "issues", "snapshots", "trends", "report", "team", "list", "controllers"]) $("tab-" + t).hidden = t !== name;
   for (const b of $("tabs").children) {
     if (b.dataset.tab === name) { b.setAttribute("aria-current", "page"); b.scrollIntoView({ block: "nearest", inline: "center" }); } else b.removeAttribute("aria-current");
   }
@@ -130,6 +130,7 @@ function render() {
   $("job-title").textContent = job.name;
   $("job-sub").textContent = `${doneCount(t)} of ${t.total} done` + (t.fail ? `, ${t.fail} failed` : "") + (t.retest ? `, ${t.retest} to retest` : "");
   $("job-sub").title = job.path;
+  renderTeam();
   if (ctrl === null || !job.controllers.some(c => c.name === ctrl)) ctrl = job.controllers[0]?.name ?? null;
   $("ctrl-list").replaceChildren(...job.controllers.map(c => {
     const p = job.progress.controllers[c.name];

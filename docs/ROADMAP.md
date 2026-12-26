@@ -27,7 +27,8 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 | Automatic VAV damper and reheat valve tests | Some OEM auto-tests | Done; judged against limits the tech can change |
 | Actions on many units at once, such as all dampers open | Distech XpressNetwork Utility, Trane balance mode | Done for commands |
 | Photos and files on issues and checks | CxAlloy TQ, ABT Go | Phase 6 |
-| Several techs on one job, phones and tablets | All Cx software | Phase 6 |
+| Several techs on one job | All Cx software | Done through a synced folder |
+| Phones and tablets | All Cx software | Phase 6 |
 | Sensor offsets and setpoint schedules applied from a list | OEM tools | Phase 7 |
 | Loop tuning help from a recorded response | Some OEM tools | Phase 7 |
 | Schedules, alarms, controller clock checks in a job | Supervisors | Phase 7 (basic commands exist in the CLI) |
@@ -39,7 +40,7 @@ tracks what was done, and then proves, balances, documents and closes out the wo
 - **Phase 5, balancing (done)**: design and measured airflow at minimum and maximum, the correction for the flow factor, a balancing
   report, and group commands that are always released. Group control also covers heating valves and temperatures for water
   balancing.
-- **Phase 6, teams**: photos and files, merging job files from several techs, and a protected way to use the pages from a
+- **Phase 6, teams**: merging job files from several techs (done); photos and files, and a protected way to use the pages from a
   phone or tablet on site.
 - **Phase 7, tuning and settings**: applying setpoints and offsets from a list with a preview, loop response, and time,
   schedule and alarm checks.

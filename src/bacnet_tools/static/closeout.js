@@ -29,6 +29,7 @@ function resetCloseout() {
 }
 
 // --- Issues ---
+const issueNo = i => i.no || String(i.id); // a shared job uses the initials of whoever raised it
 const ISSUE_PILL = { open: "critical", fixed: "warn", closed: "ok" };
 function renderIssues() {
   const f = $("issue-filter").value;
@@ -39,7 +40,7 @@ function renderIssues() {
   $("issue-rows").replaceChildren(...rows.map(i => {
     const last = i.log.at(-1);
     return el("tr", {},
-      el("td", {}, String(i.id)), el("td", {}, el("span", { cls: `pill ${ISSUE_PILL[i.status]}` }, job.issue_statuses[i.status])),
+      el("td", {}, issueNo(i)), el("td", {}, el("span", { cls: `pill ${ISSUE_PILL[i.status]}` }, job.issue_statuses[i.status])),
       el("td", {}, i.controller), el("td", {}, i.title), el("td", {}, i.assigned),
       el("td", {}, `${last.initials}, ${when(last.ts)}`),
       el("td", { cls: "actions-cell" }, button("Open", () => editIssue(i)), issueSource(i)));
@@ -91,7 +92,7 @@ function editIssue(i) {
   const status = el("select", {}, ...Object.entries(job.issue_statuses).map(([k, v]) => el("option", { value: k }, v)));
   status.value = i.status;
   const note = el("textarea", { rows: 3, maxLength: 1000 });
-  openDialog(i.id === null ? "New issue" : `Issue ${i.id}`, [
+  openDialog(i.id === null ? "New issue" : `Issue ${issueNo(i)}`, [
     field("What is wrong", title),
     el("div", { cls: "form-grid" }, field("Controller", controller), field("Assigned to", assigned), i.id === null ? null : field("Status", status)),
     field(i.id === null ? "Details (optional)" : "Add a note", note),

@@ -40,6 +40,18 @@ Keep the program open while a test runs. If the computer loses power or the netw
 
 Loading applications, firmware and addresses still needs the vendor's tool.
 
+**Working on one job with other techs:**
+
+You need a folder that Dropbox or Google Drive syncs to everyone's computer. It will hold controller addresses and results, so check that your organization allows that, and only share it with people who may change the job. Everyone needs the same version of BACnetTools.
+
+1. One person sets up the job: points list, checklists, tests and matched points. Then open **Team**, choose the folder and **Share job**. That computer keeps the points list.
+2. Everyone else chooses **Join a shared job** on the first screen. Use different initials on each computer.
+3. Work as usual, with or without a network. Choose **Sync** at the top when you start, when you finish, and whenever you have a connection. Give Dropbox or Google Drive a moment to upload before you close the laptop.
+4. If two people changed the same setting, **Team** shows both. Choose the one to keep.
+5. Only the computer that keeps the points list can change it. Use **Take over the list** if that person is away; ask them to sync first.
+
+Syncing is not live. It does not show who is commanding equipment now, so agree on who works on which controllers. Keep computer clocks set automatically, because the later result counts. Never put a job file (`.bacjob`) itself in a synced folder, and do not open one from there. Use **Share job** instead.
+
 **Matching point names from different vendors:**
 
 Balancing, VAV tests and group control look for generic points, such as "Damper command" or "Airflow setpoint". Each vendor's names have to be matched to them once per job.

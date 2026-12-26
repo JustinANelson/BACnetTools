@@ -392,6 +392,8 @@ def make_handler(session_or_mgr):
                 self._send(200, (STATIC / "vav.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/group.js":
                 self._send(200, (STATIC / "group.js").read_bytes(), "application/javascript; charset=utf-8")
+            elif url.path == "/team.js":
+                self._send(200, (STATIC / "team.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path == "/startup.js":
                 self._send(200, (STATIC / "startup.js").read_bytes(), "application/javascript; charset=utf-8")
             elif url.path.startswith("/api/job"):

@@ -11,6 +11,11 @@ from .pointlist import _csv
 STATUSES = {"open": "Open", "fixed": "Ready to recheck", "closed": "Closed"}
 
 
+def number(issue: dict) -> str:
+    """What to call an issue. In a shared job it starts with the initials of the tech who raised it."""
+    return issue.get("no") or str(issue["id"])
+
+
 def _line(value: object, limit: int) -> str:
     return " ".join(str("" if value is None else value).split())[:limit]
 
@@ -62,6 +67,6 @@ def issues_csv(issues: list[dict]) -> str:
     rows = [["Issue", "Status", "Controller", "What", "Assigned to", "Raised by", "Raised at", "Last change", "History"]]
     for i in issues:
         first, last = i["log"][0], i["log"][-1]
-        rows.append([i["id"], STATUSES[i["status"]], i["controller"], i["title"], i["assigned"], first["initials"], first["ts"],
+        rows.append([number(i), STATUSES[i["status"]], i["controller"], i["title"], i["assigned"], first["initials"], first["ts"],
                      last["ts"], "\n".join(f"{e['ts'][:16].replace('T', ' ')} {e['initials']}: {e['note'] or STATUSES[e['status']]}" for e in i["log"])])
     return _csv(rows)

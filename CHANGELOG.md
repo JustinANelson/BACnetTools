@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Team jobs** (**Team** in Point Checkout): share a job through a folder that Dropbox or Google Drive syncs. Everyone works on their own copy, with or without a network, and **Sync** exchanges results, issues, checklists, tests, airflows, snapshots, trends and settings. No shared file ever has two writers.
+- One computer at a time keeps the points list, and another can take it over. A result recorded against an old address, unit or range shows **Retest** once the copies are synced.
+- If two people change the same setting before syncing, both versions are shown and one is chosen for everyone. Notes on the same issue are all kept.
+- A dated backup of the job is kept from before the first sync of each day, in `jobs/backups`.
+- **Site data check**: `scripts/check_site_data.py` refuses job files, captures, points lists, reports and private words before they are committed. It runs in the verification gate, and before each commit with `git config core.hooksPath .githooks`.
+
+### Changed
+- Version 0.7 and older cannot open a shared job, so everyone on a team needs this version. Jobs that are not shared still open in older versions.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

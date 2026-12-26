@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -14,6 +15,20 @@ def data_root() -> Path:
     """Per-user data folder (`BACNET_TOOLS_HOME`, else `~/.bacnet_tools`)."""
     env_home = os.environ.get("BACNET_TOOLS_HOME")
     return Path(env_home) if env_home else (Path.home() / ".bacnet_tools")
+
+
+def install_id() -> str:
+    """A random name for this data folder, so a job file copied to another computer is noticed."""
+    path = data_root() / "install-id"
+    try:
+        found = path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        found = ""
+    if not found:
+        found = secrets.token_hex(8)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(found, encoding="ascii")
+    return found
 
 
 def _profile_dir(base_dir: str | Path | None = None) -> Path:

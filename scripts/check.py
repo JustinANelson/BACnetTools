@@ -23,6 +23,7 @@ def step(name: str, cmd: list[str]) -> bool:
 
 def main() -> int:
     results = [step("compile", [sys.executable, "-W", "error", "-m", "compileall", "-q", "src", "tests", "scripts"])]
+    results.append(step("site data", [sys.executable, "scripts/check_site_data.py"]))
     if importlib.util.find_spec("ruff"):
         results.append(step("lint", [sys.executable, "-m", "ruff", "check", "src", "tests", "scripts"]))
     else:
@@ -35,6 +36,7 @@ def main() -> int:
         results.append(step("js-syntax (balance)", ["node", "--check", "src/bacnet_tools/static/balance.js"]))
         results.append(step("js-syntax (group)", ["node", "--check", "src/bacnet_tools/static/group.js"]))
         results.append(step("js-syntax (vav)", ["node", "--check", "src/bacnet_tools/static/vav.js"]))
+        results.append(step("js-syntax (team)", ["node", "--check", "src/bacnet_tools/static/team.js"]))
     else:
         print("\n== js-syntax: skipped (node not installed)")
     results.append(step("tests", [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests", "-t", "."]))

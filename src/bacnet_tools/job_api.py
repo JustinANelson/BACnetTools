@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from .balance import (
@@ -74,6 +75,7 @@ from .functest_runner import TestRunner
 from .group_runner import GroupHold
 from .issues import STATUSES, issues_csv
 from .job_store import Job, JobError, create_job, list_jobs
+from .job_sync import choose, find_shared, join_job, share_job, suggest_folders, sync_job, take_list, team_status
 from .ledger import hold_minutes, slot_key
 from .pointlist import (
     COLUMNS,
@@ -148,6 +150,7 @@ class JobApi:
         self.vav = VavTester(self)
         self.snapshots = SnapshotTaker(self)
         self.trends = TrendRecorder(self)
+        self._syncing = threading.Lock()
 
     def close(self) -> None:
         """Stop running tests and group commands, and wait while they release their points."""
@@ -308,7 +311,7 @@ class JobApi:
         current = fingerprint(points, tests, state["issues"], startup, flows, counted_vav(vav))
         return {
             "job": job.path.stem, "name": state["meta"]["name"], "path": str(job.path),
-            "revision": state["meta"]["revision"], "points": points, "controllers": controllers,
+            "revision": state["meta"]["revision"], "points": points, "controllers": controllers, "team": team_status(job),
             "progress": progress(points), "command_types": sorted(COMMAND_TYPES),
             "revisions": [{**r, "changes": r["changes"][:200]} for r in state["revisions"][:20]],
             "issues": state["issues"], "issue_statuses": STATUSES, "snapshots": state["snapshots"], "trends": state["trends"],
@@ -389,6 +392,13 @@ class JobApi:
             "/api/job/report/save": self._report_save,
             "/api/job/signoff": self._signoff,
             "/api/job/signoff/withdraw": self._signoff_withdraw,
+            "/api/job/team/folders": self._team_folders,
+            "/api/job/team/find": self._team_find,
+            "/api/job/team/share": self._team_share,
+            "/api/job/team/join": self._team_join,
+            "/api/job/team/sync": self._team_sync,
+            "/api/job/team/list": self._team_list,
+            "/api/job/team/choose": self._team_choose,
         }.get(path)
         if handler is None:
             raise LookupError(path)
@@ -1275,6 +1285,61 @@ class JobApi:
             raise ValueError(f"stop this {kind} before removing it")
         job.remove_recording(kind, row_id)
         return {}
+
+    # Team
+
+    @contextlib.contextmanager
+    def _quiet(self):
+        """Syncing can change the points and tests a running test is using, so it waits its turn."""
+        if self.runner.running() or self.vav.running() or self.group.running():
+            raise ValueError("wait for the test or group command to finish, then sync")
+        if not self._syncing.acquire(blocking=False):
+            raise ValueError("a sync is already running")
+        try:
+            yield
+        finally:
+            self._syncing.release()
+
+    @staticmethod
+    def _team_folders(_body: dict) -> dict:
+        return {"folders": suggest_folders()}
+
+    @staticmethod
+    def _team_find(body: dict) -> dict:
+        return {"jobs": find_shared(str(body["folder"]))}
+
+    def _team_share(self, body: dict) -> dict:
+        with self._quiet():
+            return share_job(Job(body["job"]), str(body["folder"]), str(body.get("initials") or ""))
+
+    def _team_join(self, body: dict) -> dict:
+        with self._quiet():
+            return {"job": join_job(str(body["folder"]), str(body.get("initials") or ""))}
+
+    def _team_sync(self, body: dict) -> dict:
+        """`initials` and `folder` are only given to change them."""
+        with self._quiet():
+            return sync_job(Job(body["job"]), who=body.get("initials"), folder=body.get("folder"))
+
+    def _team_list(self, body: dict) -> dict:
+        """Take over the points list. Syncing first means the takeover starts from the latest list."""
+        job = Job(body["job"])
+        with self._quiet():
+            sync_job(job)
+            team = team_status(job)
+            if team["leading"]:
+                return {}
+            if not body.get("confirm"):
+                raise NeedsConfirm(f"{team['lead'] or 'Another tech'} keeps the points list now. Changes they have not synced yet "
+                                   "will need sorting out by hand. Take it over?")
+            take_list(job)
+            return sync_job(job)
+
+    def _team_choose(self, body: dict) -> dict:
+        job = Job(body["job"])
+        with self._quiet():
+            choose(job, str(body["key"]), str(body["version"]))
+            return sync_job(job)
 
     # Report
 

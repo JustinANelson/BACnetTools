@@ -10,7 +10,7 @@ import json
 
 from .balance import TARGETS
 from .html_report import _esc
-from .issues import STATUSES
+from .issues import STATUSES, number
 from .startup import OUTCOMES, device_notes
 from .trend import trend_html
 from .vavtest import PARTS
@@ -154,7 +154,7 @@ def _issues(issues: list[dict]) -> str:
     for i in sorted(issues, key=lambda i: (i["status"] == "closed", i["id"])):
         log = "".join(
             f"<div>{_esc(_when(e['ts']))} {_esc(e['initials'])}: {_esc(e['note'] or STATUSES[e['status']])}</div>" for e in i["log"])
-        rows.append([i["id"], _Html(_pill(i["status"], STATUSES)), i["controller"], i["title"], i["assigned"], _Html(log)])
+        rows.append([number(i), _Html(_pill(i["status"], STATUSES)), i["controller"], i["title"], i["assigned"], _Html(log)])
     return _table(["No.", "Status", "Controller", "Issue", "Assigned to", "History"], rows, "issues")
 
 

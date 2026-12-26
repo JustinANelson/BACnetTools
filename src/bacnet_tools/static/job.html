@@ -24,6 +24,7 @@ try {
   </div>
   <div class="top-actions">
     <label class="row-gap">Initials <input type="text" id="initials" maxlength="8" size="5" autocomplete="off"></label>
+    <button type="button" id="sync-now" title="Send your changes and get everyone else's" hidden>Sync</button>
     <button type="button" id="change-job" hidden>Change job</button>
     <a class="btn" href="/">Workbench</a>
   </div>
@@ -41,6 +42,7 @@ try {
   <button type="button" class="nav-btn" data-tab="snapshots">Snapshots</button>
   <button type="button" class="nav-btn" data-tab="trends">Trends</button>
   <button type="button" class="nav-btn" data-tab="report">Report</button>
+  <button type="button" class="nav-btn" data-tab="team" id="tab-team-btn">Team</button>
 </nav>
 
 <div class="alerts">
@@ -71,6 +73,7 @@ try {
     <div class="card pad">
       <h2>Open a job</h2>
       <div id="job-list" class="tree-list"></div>
+      <div><button type="button" id="join-job">Join a shared job</button></div>
     </div>
     <form class="card pad" id="new-job">
       <h2>Start a job</h2>
@@ -308,6 +311,11 @@ try {
     </div>
   </section>
 
+  <section id="tab-team" hidden>
+    <div class="card pad stack-gap" id="team-card"></div>
+    <div class="stack-gap" id="team-choices"></div>
+  </section>
+
   <section id="tab-list" hidden>
     <div class="card pad">
       <div class="row-between">
@@ -402,5 +410,6 @@ try {
 <script src="/balance.js"></script>
 <script src="/group.js"></script>
 <script src="/vav.js"></script>
+<script src="/team.js"></script>
 </body>
 </html>
