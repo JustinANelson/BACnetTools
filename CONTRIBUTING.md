@@ -30,6 +30,16 @@ python -m bacnet_tools --help
 PYTHONPATH=src python -m bacnet_tools --help
 ```
 
+## Keep Site Data Out
+
+This repository is public. Turn on the check that refuses job files, captures, points lists and reports before each commit:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+To also refuse words such as a building's name, list them one per line in `.site-words`. Git ignores that file. Tests make their own captures and lists, so nothing real is needed.
+
 ## Verification Gate
 
 Before opening a pull request, run the full verification gate:

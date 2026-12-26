@@ -11,4 +11,22 @@ __pycache__/
 captures/
 *.pcap
 *.pcapng
-!tests/**/*.pcap
+
+# Site data. This repository is public; scripts/check_site_data.py refuses these too
+.site-words
+*.bacjob
+*.bacsync
+*.bak
+*.db
+*.sqlite
+*.cap
+*.csv
+*.tsv
+*.ede
+*.xls
+*.xlsx
+*.xlsm
+*.pdf
+*.docx
+*.zip
+site-data/

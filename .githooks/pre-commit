@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuse site data before it is committed. Turn on with: git config core.hooksPath .githooks
+for py in python3 python py; do
+  if "$py" -c "" 2>/dev/null; then exec "$py" scripts/check_site_data.py; fi
+done
+echo "Python was not found, so site data could not be checked. Nothing was committed." >&2
+exit 1

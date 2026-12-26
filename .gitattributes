@@ -1,0 +1,2 @@
+# Git runs these with sh, which needs LF even on Windows
+.githooks/* text eol=lf
