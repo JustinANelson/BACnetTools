@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 - **Timed overrides**: choose 2 minutes, 30 minutes, 2 hours, 8 hours or your own time when you command a point, and it is released by itself. Works in Point Checkout, balancing, group control, the workbench, the shell (`set ao 1 100 for 30`) and the command line (`set ... --minutes 30`). The time left is shown wherever overrides are listed. A release that fails is tried again until it works.
 
